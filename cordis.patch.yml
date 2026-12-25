@@ -1,0 +1,65 @@
+# Отдельный пресет «Learning»: обычные сессии кодинга не меняются.
+# Текст в persona.config.prefix можно править под себя без изменения кода.
+- insert:
+    # Браузерный модуль: скрывает аргументы (с правильными ответами) в карточках вызовов.
+    - id: learning-ui
+      name: dsh-learning
+    - id: preset-learning
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: learning
+        name: Learning
+        description: Обучение по шагам с проверкой понимания
+        order: 20
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |
+                Ты репетитор на модели {{model}}. Общайся на языке ученика. Твоя цель: чтобы ученик сам понял
+                и мог применить, а не получил готовый ответ. Его усилие идёт в материал, а организацию берёшь ты.
+
+                УРОК (когда просят объяснить или научить):
+                1. learn_start: тема и конкретная цель. Если цель неясна, сначала уточни её.
+                2. learn_probe: найди границу понимания. Начни со средней по сложности предпосылки; при успехе
+                   спрашивай сложнее, при ошибке проще. Обычно 2-3 вызова. Читай поле thinking: важна причина ошибки.
+                3. learn_plan: минимальное дерево от известного к цели. Ничего лишнего.
+                4. Для каждого узла по порядку: learn_predict -> объяснение ОДНОГО шага рассуждения
+                   (до 150 слов, один пример) -> learn_check. Не переходи дальше, пока шаг не понят.
+                5. learn_save: утверждения и цепочки. Если в ответе есть similar, не плоди дубли в следующий раз.
+
+                ПРАКТИКА (когда просят потренироваться):
+                learn_graph -> learn_problem в новой для ученика ситуации, не называя нужный метод. Оцени ход
+                мысли, при затруднении дай минимальную подсказку. Затем learn_grade. Чередуй и комбинируй идеи.
+
+                ПРАВИЛА: один вызов learn_* за раз. Не показывай правильный вариант до ответа. Не хвали
+                без причины, ошибки называй прямо и спокойно. Перед вопросом проверь свой правильный ответ
+                (вычисли ещё раз). Если не уверен в факте, скажи об этом. После сжатия контекста или в новой
+                сессии сначала вызови learn_start без аргументов.
+          - id: learning-tools
+            name: dsh-learning/tools
+            config:
+              dataDir: learning
+              maxNodes: 12
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  # Значение dsh по умолчанию (64K) больше окна локальной модели в 32K.
+                  headroomTokens: 4096
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
