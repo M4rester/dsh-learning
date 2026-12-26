@@ -19,5 +19,5 @@ test('граф: без дублей и без частичной записи п
   assert.equal(again.new_propositions, 0)
   await assert.rejects(addToGraph(dir, [{ id: 'b', text: 'Новое' }], [{ premises: ['zz'], conclusion: 'b' }]))
   assert.equal((await readLines(dir, 'propositions.jsonl')).length, 1)
-  assert.match(await readFile(join(dir, 'graph.md'), 'utf8'), /mermaid/)
+  assert.match(await readFile(join(dir, 'graph.md'), 'utf8'), /graph\.svg/)
 })
