@@ -1,6 +1,6 @@
 {
   "name": "dsh-learning",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Пресет «Learning» для DeepSeek Harness: проверка -> план -> объяснение по шагам -> практика, граф знаний в файлах",
   "type": "module",
   "license": "MIT",
