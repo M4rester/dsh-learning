@@ -1,15 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readLines, loadLesson, nextReview } from '../lib/store.js'
+import { loadTools } from '../test-helpers/tools.js'
 
-// Подменяется только регистрация SDK. Сами инструменты и файловое хранилище настоящие.
-const source = (await readFile(new URL('../lib/tools.js', import.meta.url), 'utf8'))
-  .replace("'@deepseek-ai/dsh-tools'", "'data:text/javascript,export const defineTool = x => x'")
-  .replace("'./store.js'", JSON.stringify(new URL('../lib/store.js', import.meta.url).href))
-const { apply } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+const { apply } = await loadTools()
 
 test('полный урок, свободный ответ, восстановление после ошибки и повторное сохранение', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-learning-'))
@@ -36,7 +33,7 @@ test('полный урок, свободный ответ, восстановл
   await call('learn_probe', { questions: [{
     skill: 'Общий знаменатель', question: 'Что такое знаменатель?', correct: 'Число частей',
     wrong: ['Числитель', 'Сумма'], explanation: 'Он задаёт число частей.',
-  }] }, [['Числитель'], ['75%'], 'Я спутал числа'])
+  }] }, [['Числитель'], '75', 'Я спутал числа'])
   const plan = { nodes: [{ id: 'n1', title: 'Общий знаменатель', needs: [], known: true }] }
   await call('learn_plan', plan, [['Начинаем']])
   assert.equal((await loadLesson(dir)).nodes[0].done, false)
@@ -44,15 +41,15 @@ test('полный урок, свободный ответ, восстановл
   await call('learn_predict', { node: 'n1', question: 'Как сложить дроби?' }, ['Сложить всё'])
   const check = { node: 'n1', question: 'Что сначала?', correct: 'Привести к общему знаменателю',
     wrong: ['Сложить знаменатели', 'Перемножить числители'], explanation: 'Нужны одинаковые части.', goal_check: false }
-  await call('learn_check', check, [['Сложить знаменатели'], ['75%'], 'Так проще'])
+  await call('learn_check', check, [['Сложить знаменатели'], '75', 'Так проще'])
   await assert.rejects(call('learn_check', check), /вопрос уже был/)
   const again = 'Представьте две пиццы разного размера, разрезанные на разные доли. Сначала выразим обе доли в одинаковых кусочках.'
   await call('learn_check', { ...check, question: 'Как подготовить половину и треть?', reexplanation: again },
-    ['Найти одинаковые доли', ['50%'], 'Сравню доли'])
+    ['Найти одинаковые доли', '50', 'Сравню доли'])
   await call('learn_assess', { node: 'n1', correct: true, feedback: 'Смысл верен.' })
   assert.equal((await loadLesson(dir)).nodes[0].done, false)
   await call('learn_check', { ...check, question: 'Как сложить 1/2 и 1/3?', goal_check: true },
-    [['Привести к общему знаменателю'], ['100%'], 'Сначала одинаковые части'])
+    [['Привести к общему знаменателю'], '100', 'Сначала одинаковые части'])
   assert.equal((await loadLesson(dir)).nodes[0].done, true)
   await call('learn_recap', {}, ['Привожу дроби к общему знаменателю и складываю числители, сохраняя знаменатель.', ['75%']])
   const save = { recap_correct: true, feedback: 'Верно.', coverage: [{ node: 'n1', quote: 'Привожу дроби к общему знаменателю' }], propositions: [

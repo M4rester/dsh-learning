@@ -1,0 +1,140 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { loadClient } from '../test-helpers/client.js'
+
+function choice(id, question) {
+  return { id, header: 'Диагностика', question, options: [{ label: 'Правильный' }, { label: 'Неверный' }, { label: 'Не знаю' }] }
+}
+
+function questions() {
+  return [
+    choice('learn:answer:0', 'Первый вопрос'),
+    { id: 'learn:confidence:0', header: 'Уверенность', question: 'Насколько вы уверены, %?' },
+    choice('learn:answer:1', 'Второй вопрос'),
+    { id: 'learn:confidence:1', header: 'Уверенность', question: 'Насколько вы уверены, %?' },
+    { id: 'learn:thoughts', header: 'Мысли', question: 'Как вы рассуждали?' },
+  ]
+}
+
+function pending(batch = questions()) {
+  return {
+    key: 'question:session-1:call-1',
+    questions: batch,
+    answer: async () => {},
+    subscribe: () => () => {},
+    getSnapshot: () => ({ channel: 'waterfall', closed: false }),
+  }
+}
+
+test('learning card selector takes only well-formed learn:_ questions and falls back for everything else', async () => {
+  const client = await loadClient()
+  const own = pending()
+  assert.equal(client.selectLearningQuestion({ pendingInteraction: own }), own)
+  assert.equal(client.selectLearningQuestion({ pendingInteraction: pending([{
+    id: 'plan', header: 'План', question: 'Идём по плану?', options: [{ label: 'Начинаем' }],
+  }]) }), null)
+  assert.equal(client.selectLearningQuestion({ pendingInteraction: pending([{ id: 'learn:answer', question: 'Без пары' }]) }), null)
+  assert.equal(client.selectLearningQuestion({ pendingInteraction: { ...own, answer: 'не функция' } }), null)
+  assert.equal(client.selectLearningQuestion({ pendingInteraction: { ...own, getSnapshot: undefined } }), null)
+  assert.equal(client.selectLearningQuestion({ pendingInteraction: { ...own, getSnapshot: () => { throw new Error('нет снимка') } } }), null)
+  assert.equal(client.selectLearningQuestion({ pendingInteraction: { ...own, getSnapshot: () => null } }), null)
+  assert.equal(client.selectLearningQuestion({ pendingInteraction: null }), null)
+  assert.equal(client.selectLearningQuestion({}), null)
+
+  const form = client.learningQuestionForm(questions())
+  assert.deepEqual(form.items.map(item => [item.answer.id, item.confidence.id]), [
+    ['learn:answer:0', 'learn:confidence:0'],
+    ['learn:answer:1', 'learn:confidence:1'],
+  ])
+  assert.equal(form.thoughts.id, 'learn:thoughts')
+  assert.equal(client.learningQuestionForm([
+    choice('learn:answer', 'Один вопрос'),
+    { id: 'learn:confidence', header: 'Уверенность', question: 'Насколько?' },
+  ]).items[0].answer.id, 'learn:answer')
+  assert.equal(client.learningQuestionForm([
+    choice('learn:answer', 'Один вопрос'),
+  ]), null, 'a question without a confidence pair falls back')
+  assert.equal(client.learningQuestionForm([
+    choice('learn:answer', 'Один вопрос'),
+    { id: 'learn:confidence', header: 'Уверенность', question: 'Насколько?' },
+    { id: 'learn:unknown', header: '?', question: '?' },
+  ]), null, 'an unknown learning question falls back')
+})
+
+test('learning answer batch carries choice or custom, confidence 0-100 and thoughts and requires every choice', async () => {
+  const client = await loadClient()
+  const batch = questions()
+  const draft = client.initialLearningDraft(batch)
+  assert.deepEqual(draft, {
+    'learn:answer:0': { selected: null, custom: '' },
+    'learn:confidence:0': 50,
+    'learn:answer:1': { selected: null, custom: '' },
+    'learn:confidence:1': 50,
+    'learn:thoughts': '',
+  })
+  assert.equal(client.buildLearningAnswer(batch, draft), null)
+  draft['learn:answer:0'] = { selected: 'Правильный', custom: '' }
+  draft['learn:confidence:0'] = 0
+  assert.equal(client.buildLearningAnswer(batch, draft), null, 'the second choice is still unanswered')
+  draft['learn:answer:1'] = { selected: 'Неверный', custom: '' }
+  draft['learn:confidence:1'] = 100
+  assert.deepEqual(client.buildLearningAnswer(batch, draft), {
+    answers: [
+      { id: 'learn:answer:0', selected: ['Правильный'] },
+      { id: 'learn:confidence:0', selected: [], custom: '0' },
+      { id: 'learn:answer:1', selected: ['Неверный'] },
+      { id: 'learn:confidence:1', selected: [], custom: '100' },
+      { id: 'learn:thoughts', selected: [] },
+    ],
+  })
+
+  draft['learn:answer:0'] = { selected: 'Правильный', custom: 'Свободный ответ' }
+  draft['learn:thoughts'] = 'Мои мысли'
+  draft['learn:confidence:0'] = 150
+  draft['learn:confidence:1'] = -5
+  assert.deepEqual(client.buildLearningAnswer(batch, draft).answers, [
+    { id: 'learn:answer:0', selected: [], custom: 'Свободный ответ' },
+    { id: 'learn:confidence:0', selected: [], custom: '100' },
+    { id: 'learn:answer:1', selected: ['Неверный'] },
+    { id: 'learn:confidence:1', selected: [], custom: '0' },
+    { id: 'learn:thoughts', selected: [], custom: 'Мои мысли' },
+  ])
+  draft['learn:answer:1'] = { selected: 'Не знаю', custom: '' }
+  assert.deepEqual(client.buildLearningAnswer(batch, draft).answers[2], {
+    id: 'learn:answer:1', selected: ['Не знаю'],
+  })
+  draft['learn:answer:1'] = { selected: 'Такого варианта нет', custom: '' }
+  assert.equal(client.buildLearningAnswer(batch, draft), null)
+})
+
+test('client registers the learning card above the built-in composer presentation', async () => {
+  const client = await loadClient()
+  const registrations = []
+  const previousEventSource = globalThis.EventSource
+  globalThis.EventSource = undefined
+  try {
+    client.apply({
+      effect(fn) { return fn() },
+      slots: {
+        inject(name, fn) { fn() },
+        register(spec, component) {
+          registrations.push({ spec, component })
+          return () => {}
+        },
+      },
+      inject() {},
+    })
+  } finally {
+    if (previousEventSource === undefined) delete globalThis.EventSource
+    else globalThis.EventSource = previousEventSource
+  }
+  const registration = registrations.find(item => item.spec.name === 'conversation.composer')
+  assert.ok(registration, 'conversation.composer is registered')
+  assert.equal(typeof registration.component, 'function')
+  assert.ok(registration.spec.priority < 0, 'entry runs before the built-in priority 0')
+  const own = pending()
+  assert.equal(registration.spec.select({ pendingInteraction: own }), own)
+  assert.equal(registration.spec.select({ pendingInteraction: pending([{
+    id: 'plan', header: 'План', question: 'Идём по плану?', options: [{ label: 'Начинаем' }],
+  }]) }), null)
+})
