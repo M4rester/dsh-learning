@@ -1,0 +1,115 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { apply } from '../lib/index.js'
+
+function host() {
+  const routes = new Map()
+  const listeners = new Map()
+  const disposers = []
+  const child = {
+    sessions: { list: () => [] },
+    webServer: {
+      register(route) {
+        assert.equal(routes.has(route.path), false, 'duplicate route ' + route.path)
+        routes.set(route.path, route)
+        return () => { routes.delete(route.path) }
+      },
+    },
+    on(name, listener) {
+      listeners.set(name, listener)
+      return () => { listeners.delete(name) }
+    },
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
+      return dispose
+    },
+  }
+  apply({
+    inject(deps, callback) {
+      assert.deepEqual(deps, ['webServer', 'sessions'])
+      callback(child)
+    },
+  }, {})
+  return {
+    routes, listeners,
+    emit(name, ...args) {
+      const listener = listeners.get(name)
+      if (listener) listener(...args)
+    },
+    dispose() {
+      for (const dispose of [...disposers].reverse()) dispose()
+    },
+  }
+}
+
+function openStream(route) {
+  const closeHandlers = []
+  const res = {
+    status: null,
+    headers: null,
+    body: '',
+    writes: 0,
+    ended: false,
+    writeHead(status, headers) { this.status = status; this.headers = headers },
+    write(chunk) { this.body += String(chunk); this.writes++; return true },
+    end(chunk) { if (chunk !== undefined) this.body += String(chunk); this.ended = true },
+    on(event, listener) { if (event === 'close') closeHandlers.push(listener) },
+  }
+  const req = {
+    method: 'GET',
+    url: route.path,
+  }
+  route.handler(req, res)
+  return { req, res, disconnect() { for (const listener of closeHandlers) listener() } }
+}
+
+test('events route streams only learn_* tool results with a live session and no call arguments', () => {
+  const h = host()
+  const route = h.routes.get('/plugins/dsh-learning/events')
+  assert.ok(route, 'events route is registered')
+  assert.equal(route.kind, 'exact')
+  const { res } = openStream(route)
+  assert.equal(res.status, 200)
+  assert.match(res.headers['content-type'], /^text\/event-stream/)
+  assert.equal(res.headers['cache-control'], 'no-store')
+
+  h.emit('tools/result', {
+    name: 'learn_check',
+    arguments: { correct: 'ТАЙНЫЙ_ПРАВИЛЬНЫЙ_ОТВЕТ', explanation: 'ТАЙНОЕ_ПОЯСНЕНИЕ' },
+    agent: { id: 'session-1' },
+  }, { isError: false })
+  h.emit('tools/result', { name: 'read', arguments: {}, agent: { id: 'session-1' } }, {})
+  h.emit('tools/result', { name: 'learn_save', arguments: {}, agent: undefined }, {})
+  const frames = res.body.split('\n\n').filter(Boolean)
+  assert.deepEqual(frames, ['data: {"sessionId":"session-1","tool":"learn_check"}'])
+  h.dispose()
+})
+
+test('events route rejects non-GET and releases clients, route and listener on unload', () => {
+  const h = host()
+  const route = h.routes.get('/plugins/dsh-learning/events')
+  let status, headers, body
+  route.handler({ method: 'POST', url: route.path }, {
+    writeHead(s, h) { status = s; headers = h },
+    end(text) { body = JSON.parse(text) },
+    write() { throw new Error('must not write a stream for POST') },
+  })
+  assert.equal(status, 405)
+  assert.equal(headers['cache-control'], 'no-store')
+  assert.deepEqual(body, { error: 'Метод не поддерживается' })
+
+  const first = openStream(route)
+  const second = openStream(route)
+  first.disconnect()
+  h.emit('tools/result', { name: 'learn_check', arguments: {}, agent: { id: 'session-1' } }, {})
+  assert.equal(first.res.writes, 0)
+  assert.equal(second.res.writes, 1)
+
+  h.dispose()
+  assert.equal(second.res.ended, true)
+  assert.equal(h.routes.has(route.path), false)
+  assert.equal(h.listeners.has('tools/result'), false)
+  h.emit('tools/result', { name: 'learn_check', arguments: {}, agent: { id: 'session-1' } }, {})
+  assert.equal(second.res.writes, 1)
+})
