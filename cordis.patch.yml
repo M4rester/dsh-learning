@@ -4,9 +4,6 @@
     # Браузерный модуль: скрывает аргументы (с правильными ответами) в карточках вызовов.
     - id: learning-ui
       name: dsh-learning
-      # Модель распознавания речи. Точнее по-русски, но тяжелее: onnx-community/whisper-small
-      # config:
-      #   voiceModel: onnx-community/whisper-base
     - id: preset-learning
       name: '@deepseek-ai/dsh-agent-preset'
       config:
