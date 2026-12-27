@@ -27,8 +27,12 @@ function host() {
   }
   apply({
     inject(deps, callback) {
-      assert.deepEqual(deps, ['webServer', 'sessions'])
-      callback(child)
+      if (deps[0] === 'webServer') {
+        assert.deepEqual(deps, ['webServer', 'sessions'])
+        callback(child)
+      } else {
+        assert.deepEqual(deps, ['tools'])
+      }
     },
   }, {})
   return {
