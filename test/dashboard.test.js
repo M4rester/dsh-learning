@@ -1,14 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { appendLine, saveLesson } from '../lib/store.js'
 import { dashboardData, dashboardRoute } from '../lib/dashboard.js'
+import { removeTemp } from '../test-helpers/temp.js'
 
 test('dashboard reads lessons, links practice and computes due reviews', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-dashboard-'))
-  t.after(() => rm(cwd, { recursive: true, force: true }))
+  t.after(() => removeTemp(cwd))
   const dir = join(cwd, 'learning')
   assert.equal((await dashboardData(cwd)).lesson, null)
   await saveLesson(dir, { schemaVersion: 2, topic: 'Тема', nodes: [{ id: 'n1', title: 'Шаг', needs: [], done: true }] })

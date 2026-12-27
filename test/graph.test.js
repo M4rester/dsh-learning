@@ -1,14 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { graphRoute, MAX_GRAPH_BYTES, validateGraphSvg } from '../lib/graph.js'
 import { graphSvg } from '../lib/store.js'
+import { removeTemp } from '../test-helpers/temp.js'
 
 async function workspace(t, name = 'dsh-graph-') {
   const cwd = await mkdtemp(join(tmpdir(), name))
-  t.after(() => rm(cwd, { recursive: true, force: true }))
+  t.after(() => removeTemp(cwd))
   await mkdir(join(cwd, 'learning'), { recursive: true })
   return cwd
 }

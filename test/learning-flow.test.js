@@ -1,16 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readLines, loadLesson, nextReview } from '../lib/store.js'
 import { loadTools } from '../test-helpers/tools.js'
+import { removeTemp } from '../test-helpers/temp.js'
 
 const { apply } = await loadTools()
 
 test('полный урок, свободный ответ, восстановление после ошибки и повторное сохранение', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-learning-'))
-  t.after(() => rm(cwd, { recursive: true, force: true }))
+  t.after(() => removeTemp(cwd))
   const tools = new Map()
   let replies = []
   apply({
@@ -82,7 +83,7 @@ test('интервалы повторения растут и сбрасываю
 
 test('старые закрытые узлы требуют проверки цели после обновления', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-migration-'))
-  t.after(() => rm(cwd, { recursive: true, force: true }))
+  t.after(() => removeTemp(cwd))
   const { writeFile } = await import('node:fs/promises')
   await writeFile(join(cwd, 'lesson.json'), JSON.stringify({ approved: true, nodes: [{ id: 'n1', done: true }], recap: 'old' }))
   const lesson = await loadLesson(cwd)

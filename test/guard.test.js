@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm, stat, symlink } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, stat, symlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from '../lib/index.js'
 import { loadTools } from '../test-helpers/tools.js'
+import { removeTemp } from '../test-helpers/temp.js'
 
 const { apply: applyTools } = await loadTools()
 
@@ -56,7 +57,7 @@ function execution(name, args, session) {
 
 test('registered guard blocks writes and edits inside learning, including .., case and symlinks', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-guard-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => removeTemp(root))
   const cwd = join(root, 'current')
   const original = join(root, 'original')
   await mkdir(join(cwd, 'learning'), { recursive: true })
@@ -105,7 +106,7 @@ const patch = (...lines) => ['*** Begin Patch', ...lines, '*** End Patch'].join(
 
 test('guard checks every apply_patch target and only mutating str_replace_editor commands', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-patch-guard-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => removeTemp(root))
   const cwd = join(root, 'project')
   await mkdir(join(cwd, 'learning'), { recursive: true })
   const h = host()
@@ -143,7 +144,7 @@ test('guard checks every apply_patch target and only mutating str_replace_editor
 
 test('guard fails closed without a working directory and protects an absolute dataDir', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-guard-cwd-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => removeTemp(root))
   const cwd = join(root, 'project')
   await mkdir(join(cwd, 'learning'), { recursive: true })
   const noCwd = { id: 'session-1', header: {} }
@@ -169,9 +170,9 @@ test('guard fails closed without a working directory and protects an absolute da
 
 test('guard expands home prefixes and local admin-share UNC aliases', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-guard-alias-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => removeTemp(root))
   const home = await mkdtemp(join(homedir(), 'dsh-guard-home-'))
-  t.after(() => rm(home, { recursive: true, force: true }))
+  t.after(() => removeTemp(home))
   const cwd = join(root, 'project')
   await mkdir(join(cwd, 'learning'), { recursive: true })
   const h = host({ dataDir: home })
@@ -198,7 +199,7 @@ test('guard expands home prefixes and local admin-share UNC aliases', async t =>
 
 test('guard falls back to header.cwd when the recorded working directory disappeared', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-guard-missing-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => removeTemp(root))
   const project = join(root, 'project')
   await mkdir(join(project, 'learning'), { recursive: true })
   const alias = join(project, 'workspace')
@@ -218,7 +219,7 @@ test('guard falls back to header.cwd when the recorded working directory disappe
 
 test('learning tools still write learning/ while the registered guard is active', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-guard-learn-'))
-  t.after(() => rm(cwd, { recursive: true, force: true }))
+  t.after(() => removeTemp(cwd))
   const h = host()
   const guard = h.guards[0]
   const tools = new Map()

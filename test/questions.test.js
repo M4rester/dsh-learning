@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadLesson, readLines, saveLesson } from '../lib/store.js'
 import { loadTools } from '../test-helpers/tools.js'
+import { removeTemp } from '../test-helpers/temp.js'
 
 const { apply } = await loadTools()
 
@@ -33,7 +34,7 @@ function harness(cwd, answer, callId = 'call-1') {
 
 test('learn_probe composes learning questions without correct/explanation and receives confidence and thoughts', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-questions-'))
-  t.after(() => rm(cwd, { recursive: true, force: true }))
+  t.after(() => removeTemp(cwd))
   const h = harness(cwd, questions => questions.map(q => {
     if (q.id === 'learn:answer:0') return { id: q.id, selected: ['Числитель'] }
     if (q.id === 'learn:answer:1') return { id: q.id, selected: ['Сколько частей взято'] }
@@ -87,7 +88,7 @@ test('learn_probe composes learning questions without correct/explanation and re
 
 test('learn_check asks learning questions, sends confidence and thoughts, and keeps the free-answer branch', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-check-'))
-  t.after(() => rm(cwd, { recursive: true, force: true }))
+  t.after(() => removeTemp(cwd))
   const dir = join(cwd, 'learning')
   await saveLesson(dir, {
     schemaVersion: 2, id: 'lesson-1', topic: 'Дроби', goal: 'Складывать дроби', probes: [], approved: true,
@@ -143,7 +144,7 @@ test('learn_check asks learning questions, sends confidence and thoughts, and ke
 
 test('open learning questions ask for answer and confidence with wait callId and reach the model', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-open-'))
-  t.after(() => rm(cwd, { recursive: true, force: true }))
+  t.after(() => removeTemp(cwd))
   const dir = join(cwd, 'learning')
   await saveLesson(dir, {
     schemaVersion: 2, id: 'lesson-open', topic: 'Дроби', goal: 'Складывать дроби', probes: [], approved: true,
@@ -163,7 +164,7 @@ test('open learning questions ask for answer and confidence with wait callId and
   assert.equal((await loadLesson(dir)).nodes[0].predicted, true)
 
   const recapCwd = await mkdtemp(join(tmpdir(), 'dsh-recap-'))
-  t.after(() => rm(recapCwd, { recursive: true, force: true }))
+  t.after(() => removeTemp(recapCwd))
   const recapDir = join(recapCwd, 'learning')
   await saveLesson(recapDir, {
     schemaVersion: 2, id: 'lesson-recap', topic: 'Дроби', goal: 'Складывать дроби', probes: [], approved: true,
