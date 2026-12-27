@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 
 const source = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
 
-function browser(supported) {
+function browser() {
   class Element {
     constructor(tag) {
       this.tag = tag
@@ -40,23 +40,37 @@ function browser(supported) {
     createElement: tag => new Element(tag), querySelectorAll: () => [field],
     addEventListener() {}, removeEventListener() {},
   }
-  let speech, module, frames = []
-  class Recognition {
-    constructor() { speech = this }
-    start() { this.onstart() }
-    stop() { this.stopping = true }
-    abort() { this.aborted = true }
-  }
+  let module, frames = [], recorder
+  const calls = []
   const window = {
     innerWidth: 800, innerHeight: 600, addEventListener() {}, removeEventListener() {},
     __ModuleLoader__: { load: value => { module = value } },
-    ...(supported && { SpeechRecognition: Recognition }),
   }
   class Observer { observe() {} disconnect() {} }
   class InputEvent { constructor(type) { this.type = type } }
+  class Recorder {
+    constructor(stream) { recorder = this; this.stream = stream; this.state = 'inactive' }
+    start() { this.state = 'recording' }
+    stop() { this.state = 'inactive'; return this.onstop() }
+  }
+  class Audio {
+    async decodeAudioData() { return { duration: 0.001 } }
+    createBufferSource() { return { connect() {}, start() {} } }
+    async startRendering() { return { getChannelData: () => new Float32Array(16) } }
+    async close() {}
+  }
+  const stream = { getTracks: () => [{ stop() {} }] }
+  const fetch = async (url) => {
+    calls.push(url)
+    return { ok: true, json: async () => url.includes('transcribe') ? { text: 'мир' } : { state: 'ready' } }
+  }
   runInNewContext(source, {
-    window, document, navigator: { language: 'ru-RU' }, HTMLTextAreaElement: TextArea,
-    MutationObserver: Observer, Event: InputEvent,
+    window, document, HTMLTextAreaElement: TextArea, MutationObserver: Observer, Event: InputEvent,
+    Option: class extends Element { constructor(label, value) { super('option'); this.value = value } },
+    navigator: { mediaDevices: { getUserMedia: async () => stream } }, fetch,
+    MediaRecorder: Recorder, AudioContext: Audio, OfflineAudioContext: Audio,
+    Blob: class { async arrayBuffer() { return new ArrayBuffer(8) } },
+    setTimeout, clearTimeout,
     requestAnimationFrame: fn => { frames.push(fn); return frames.length },
     cancelAnimationFrame() {},
   })
@@ -65,38 +79,26 @@ function browser(supported) {
   const dispose = plugin.apply({ slots: { inject() {} } })
   flush()
   const panel = document.body.children[0]
-  return { field, panel, speech: () => speech, flush, dispose, document }
+  return { field, panel, calls, recorder: () => recorder, flush, dispose }
 }
 
-test('диктовка вставляет окончательный текст в поле и не отправляет ответ', () => {
-  const env = browser(true)
+const settle = () => new Promise(resolve => setImmediate(resolve))
+
+test('диктовка записывает, распознаёт на сервере и вставляет текст без отправки ответа', async () => {
+  const env = browser()
   const [button, language, status] = env.panel.children
   assert.equal(env.panel.style.display, 'flex')
-  assert.equal(language.children.length, 5)
+  assert.equal(language.children.length, 3)
   env.field.value = 'Привет'
   env.field.setSelectionRange(6, 6)
   button.listeners.click()
-  const speech = env.speech()
-  assert.equal(speech.lang, 'ru-RU')
-  assert.equal(status.textContent, 'Слушаю…')
-  speech.onresult({ resultIndex: 0, results: [{ 0: { transcript: 'мир' }, isFinal: true }] })
+  await settle()
+  assert.equal(env.recorder().state, 'recording')
+  await env.recorder().stop()
   assert.equal(env.field.value, 'Привет мир')
   assert.equal(env.field.inputs, 1)
-  button.listeners.click()
-  assert.equal(speech.stopping, true)
-  speech.onresult({ resultIndex: 0, results: [{ 0: { transcript: 'снова' }, isFinal: true }] })
-  speech.onend()
-  assert.equal(env.field.value, 'Привет мир снова')
-  assert.equal(button.disabled, false)
+  assert.match(env.calls.at(-1), /transcribe\?lang=ru/)
+  assert.equal(status.textContent, 'Проверьте текст')
   env.dispose()
   assert.equal(env.panel.isConnected, false)
-})
-
-test('без Web Speech API фокус остаётся в поле и показывается подсказка', () => {
-  const env = browser(false)
-  const [button, , status] = env.panel.children
-  button.listeners.click()
-  assert.equal(env.document.activeElement, env.field)
-  assert.match(status.textContent, /Win\+H/)
-  env.dispose()
 })

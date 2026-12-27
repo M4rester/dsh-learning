@@ -55,7 +55,7 @@ test('полный урок, свободный ответ, восстановл
     [['Привести к общему знаменателю'], ['100%'], 'Сначала одинаковые части'])
   assert.equal((await loadLesson(dir)).nodes[0].done, true)
   await call('learn_recap', {}, ['Привожу дроби к общему знаменателю и складываю числители, сохраняя знаменатель.', ['75%']])
-  const save = { recap_correct: true, feedback: 'Верно.', propositions: [
+  const save = { recap_correct: true, feedback: 'Верно.', coverage: [{ node: 'n1', quote: 'Привожу дроби к общему знаменателю' }], propositions: [
     { id: 'a', text: 'Для сложения дробей нужен общий знаменатель.', node: 'n1' },
   ], chains: [] }
   await call('learn_save', save)
