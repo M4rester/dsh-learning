@@ -16,6 +16,13 @@ function questions() {
   ]
 }
 
+function openQuestions() {
+  return [
+    { id: 'learn:answer', header: 'Прогноз', question: 'Сколько получится?' },
+    { id: 'learn:confidence', header: 'Уверенность', question: 'Насколько вы уверены, %?' },
+  ]
+}
+
 function pending(batch = questions()) {
   return {
     key: 'question:session-1:call-1',
@@ -46,6 +53,7 @@ test('learning card selector takes only well-formed learn:_ questions and falls 
     ['learn:answer:0', 'learn:confidence:0'],
     ['learn:answer:1', 'learn:confidence:1'],
   ])
+  assert.deepEqual(form.items.map(item => item.kind), ['choice', 'choice'])
   assert.equal(form.thoughts.id, 'learn:thoughts')
   assert.equal(client.learningQuestionForm([
     choice('learn:answer', 'Один вопрос'),
@@ -105,6 +113,77 @@ test('learning answer batch carries choice or custom, confidence 0-100 and thoug
   })
   draft['learn:answer:1'] = { selected: 'Такого варианта нет', custom: '' }
   assert.equal(client.buildLearningAnswer(batch, draft), null)
+})
+
+test('open learning questions use one big answer field, confidence and Не знаю', async () => {
+  const client = await loadClient()
+  const batch = openQuestions()
+  const form = client.learningQuestionForm(batch)
+  assert.equal(form.items.length, 1)
+  assert.equal(form.items[0].kind, 'open')
+  assert.equal(form.thoughts, null)
+  const own = pending(batch)
+  assert.equal(client.selectLearningQuestion({ pendingInteraction: own }), own)
+  const draft = client.initialLearningDraft(batch)
+  assert.deepEqual(draft, { 'learn:answer': '', 'learn:confidence': 50 })
+  assert.equal(client.buildLearningAnswer(batch, draft), null)
+  draft['learn:answer'] = 'Не знаю'
+  draft['learn:confidence'] = 100
+  assert.deepEqual(client.buildLearningAnswer(batch, draft), {
+    answers: [
+      { id: 'learn:answer', selected: [], custom: 'Не знаю' },
+      { id: 'learn:confidence', selected: [], custom: '100' },
+    ],
+  })
+})
+
+function memoryStorage() {
+  const data = new Map()
+  return {
+    getItem(key) { return data.has(key) ? data.get(key) : null },
+    setItem(key, value) { data.set(key, String(value)) },
+    removeItem(key) { data.delete(key) },
+  }
+}
+
+test('learning draft rounds-trips by stable key, ignores another composition and is cleared', async () => {
+  const client = await loadClient()
+  const batch = questions()
+  const draft = client.initialLearningDraft(batch)
+  draft['learn:answer:0'] = { selected: 'Правильный', custom: '' }
+  draft['learn:confidence:0'] = 75
+  draft['learn:answer:1'] = { selected: null, custom: 'Свой ответ' }
+  draft['learn:confidence:1'] = 30
+  draft['learn:thoughts'] = 'Рассуждал так'
+  const storage = memoryStorage()
+  assert.equal(client.saveLearningDraft('question:session-1:call-1', batch, draft, storage), true)
+  assert.deepEqual(client.readLearningDraft('question:session-1:call-1', batch, storage), draft)
+  assert.equal(client.readLearningDraft('question:session-1:call-2', batch, storage), null)
+  const changed = batch.map(q => q.id === 'learn:answer:0' ? { ...q, question: 'Другой вопрос' } : q)
+  assert.equal(client.readLearningDraft('question:session-1:call-1', changed, storage), null)
+  assert.equal(client.readLearningDraft('question:session-1:call-1', batch, storage), null, 'a mismatched draft is removed')
+  assert.equal(client.learningDraftHasInput(batch, client.initialLearningDraft(batch)), false)
+  assert.equal(client.learningDraftHasInput(batch, draft), true)
+  assert.equal(client.saveLearningDraft('question:session-1:call-1', batch, draft, storage), true)
+  client.clearLearningDraft('question:session-1:call-1', storage)
+  assert.equal(client.readLearningDraft('question:session-1:call-1', batch, storage), null)
+
+  const open = openQuestions()
+  const openDraft = { 'learn:answer': 'Мой прогноз', 'learn:confidence': 65 }
+  assert.equal(client.learningDraftHasInput(open, client.initialLearningDraft(open)), false)
+  assert.equal(client.saveLearningDraft('question:session-2:call-2', open, openDraft, storage), true)
+  assert.deepEqual(client.readLearningDraft('question:session-2:call-2', open, storage), openDraft)
+  assert.equal(client.saveLearningDraft('question:session-2:call-3', open, { ...openDraft, 'learn:confidence': 150 }, storage), true)
+  assert.equal(client.readLearningDraft('question:session-2:call-3', open, storage)['learn:confidence'], 100)
+
+  const broken = {
+    getItem() { throw new Error('нет доступа') },
+    setItem() { throw new Error('нет места') },
+    removeItem() { throw new Error('нет доступа') },
+  }
+  assert.equal(client.readLearningDraft('key', open, broken), null)
+  assert.equal(client.saveLearningDraft('key', open, openDraft, broken), false)
+  client.clearLearningDraft('key', broken)
 })
 
 test('client registers the learning card above the built-in composer presentation', async () => {

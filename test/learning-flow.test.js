@@ -15,15 +15,17 @@ test('полный урок, свободный ответ, восстановл
   let replies = []
   apply({
     tools: { register: tool => tools.set(tool.name, tool) },
-    userQuestions: { ask: async ({ questions }) => {
+    userQuestions: { ask: async ({ questions, wait }) => {
       assert.equal(questions.length, replies.length)
+      const learning = questions.every(q => typeof q.id === 'string' && q.id.startsWith('learn:'))
+      assert.equal(wait?.callId, learning ? 'call-1' : undefined)
       return { answers: questions.map((q, i) => ({
         id: q.id, selected: Array.isArray(replies[i]) ? replies[i] : [],
         ...(typeof replies[i] === 'string' && { custom: replies[i] }),
       })) }
     } },
   })
-  const exec = { agent: { session: { header: { cwd } } } }
+  const exec = { callId: 'call-1', agent: { session: { header: { cwd } } } }
   const call = async (name, args = {}, answers = []) => {
     replies = answers
     return JSON.parse(await tools.get(name).execute(args, exec))
@@ -38,7 +40,7 @@ test('полный урок, свободный ответ, восстановл
   await call('learn_plan', plan, [['Начинаем']])
   assert.equal((await loadLesson(dir)).nodes[0].done, false)
   await assert.rejects(call('learn_check', {}), /learn_predict|undefined/)
-  await call('learn_predict', { node: 'n1', question: 'Как сложить дроби?' }, ['Сложить всё'])
+  await call('learn_predict', { node: 'n1', question: 'Как сложить дроби?' }, ['Сложить всё', '50'])
   const check = { node: 'n1', question: 'Что сначала?', correct: 'Привести к общему знаменателю',
     wrong: ['Сложить знаменатели', 'Перемножить числители'], explanation: 'Нужны одинаковые части.', goal_check: false }
   await call('learn_check', check, [['Сложить знаменатели'], '75', 'Так проще'])
@@ -51,7 +53,7 @@ test('полный урок, свободный ответ, восстановл
   await call('learn_check', { ...check, question: 'Как сложить 1/2 и 1/3?', goal_check: true },
     [['Привести к общему знаменателю'], '100', 'Сначала одинаковые части'])
   assert.equal((await loadLesson(dir)).nodes[0].done, true)
-  await call('learn_recap', {}, ['Привожу дроби к общему знаменателю и складываю числители, сохраняя знаменатель.', ['75%']])
+  await call('learn_recap', {}, ['Привожу дроби к общему знаменателю и складываю числители, сохраняя знаменатель.', '75'])
   const save = { recap_correct: true, feedback: 'Верно.', coverage: [{ node: 'n1', quote: 'Привожу дроби к общему знаменателю' }], propositions: [
     { id: 'a', text: 'Для сложения дробей нужен общий знаменатель.', node: 'n1' },
   ], chains: [] }
@@ -60,7 +62,7 @@ test('полный урок, свободный ответ, восстановл
   assert.equal((await readLines(dir, 'propositions.jsonl')).length, 1)
   assert.equal((await readLines(dir, 'sources.jsonl')).length, 1)
   await assert.rejects(call('learn_plan', plan, [['Начинаем']]), /уже сохранён/)
-  const problem = await call('learn_problem', { problem: 'Сложите 1/3 и 1/6' }, ['1/2', ['75%']])
+  const problem = await call('learn_problem', { problem: 'Сложите 1/3 и 1/6' }, ['1/2', '75'])
   const attempt = /attempt: ([\w-]+)/.exec(problem.text)[1]
   const grade = { attempt, targets: ['p1'], cue: 'Разные знаменатели', solved: true }
   await call('learn_grade', grade)
