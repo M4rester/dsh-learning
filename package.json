@@ -4,6 +4,14 @@
   "description": "Пресет «Learning» для DeepSeek Harness: проверка -> план -> объяснение по шагам -> практика, граф знаний в файлах",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/M4rester/dsh-learning.git"
+  },
+  "homepage": "https://github.com/M4rester/dsh-learning#readme",
+  "bugs": {
+    "url": "https://github.com/M4rester/dsh-learning/issues"
+  },
   "exports": {
     ".": "./lib/index.js",
     "./tools": "./lib/tools.js",
@@ -14,7 +22,8 @@
     "lib",
     "cordis.patch.yml",
     "README.md",
-    "LICENSE-voice-input"
+    "LICENSE",
+    "docs/screenshots"
   ],
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": "*"
