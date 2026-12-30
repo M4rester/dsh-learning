@@ -201,3 +201,179 @@ test('open learning questions ask for answer and confidence with wait callId and
   assert.equal(attempts[0].answered, true)
   assert.equal(attempts[0].confidence, 70)
 })
+
+test('learn_probe keeps an untouched confidence null without calibration notes', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-probe-null-'))
+  t.after(() => removeTemp(cwd))
+  const dir = join(cwd, 'learning')
+  const items = [
+    { skill: 'Знаменатель', question: 'Что такое знаменатель?', correct: 'Число частей',
+      wrong: ['Числитель', 'Сумма'], explanation: 'Пояснение про части' },
+    { skill: 'Числитель', question: 'Что такое числитель?', correct: 'Сколько частей взято',
+      wrong: ['Число частей', 'Сумма'], explanation: 'Пояснение про взятые части' },
+  ]
+  let mode = 'missing'
+  const h = harness(cwd, questions => {
+    const answers = questions.filter(q => q.id.startsWith('learn:answer:')).map(q => ({
+      id: q.id,
+      selected: [q.id === 'learn:answer:0' ? 'Число частей' : 'Сумма'],
+    }))
+    if (mode === 'empty') {
+      for (const q of questions) {
+        if (q.id.startsWith('learn:confidence:')) answers.push({ id: q.id, selected: [] })
+      }
+    }
+    if (mode === 'bare') {
+      for (const q of questions) {
+        if (q.id.startsWith('learn:confidence:')) answers.push({ id: q.id })
+      }
+    }
+    return answers
+  })
+  await h.call('learn_start', { topic: 'Дроби', goal: 'Понимать доли' })
+  const missing = await h.call('learn_probe', { questions: items })
+  mode = 'empty'
+  const empty = await h.call('learn_probe', { questions: items })
+  mode = 'bare'
+  const bare = await h.call('learn_probe', { questions: items })
+  for (const result of [missing, empty, bare]) {
+    const parsed = JSON.parse(result.text)
+    assert.deepEqual(parsed.results.map(item => [item.result, item.confidence]), [
+      ['верно', null],
+      ['НЕВЕРНО, выбрано: Сумма', null],
+    ])
+    for (const item of parsed.results) {
+      assert.equal('note' in item, false, 'no calibration note without explicit confidence')
+    }
+    assert.doesNotMatch(result.text, /догадк|уверенная ошибка/)
+    assert.deepEqual(result.view.items.map(item => item.confidence), [null, null])
+  }
+  const probes = (await loadLesson(dir)).probes
+  assert.equal(probes.length, 6)
+  for (const probe of probes) {
+    assert.equal(probe.confidence, null)
+    assert.equal('note' in probe, false)
+  }
+})
+
+test('learn_problem reads confidence from the selected option when the custom field is empty', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-problem-selected-'))
+  t.after(() => removeTemp(cwd))
+  const dir = join(cwd, 'learning')
+  await saveLesson(dir, {
+    schemaVersion: 2, id: 'lesson-problem-selected', topic: 'Дроби', goal: 'Складывать дроби', probes: [], approved: true,
+    nodes: [{ id: 'n1', title: 'Общий знаменатель', needs: [], done: false, predicted: true, debt: 0 }],
+  })
+  const h = harness(cwd, questions => questions.map(q => {
+    if (q.id === 'learn:answer') return { id: q.id, selected: [], custom: 'Складываю числители' }
+    if (q.id === 'learn:confidence') return { id: q.id, selected: ['75%'], custom: '' }
+    throw new Error('Неожиданный вопрос: ' + q.id)
+  }))
+  const result = await h.call('learn_problem', { problem: 'Сложите 1/3 и 1/6' })
+  assert.equal(result.view.items[0].confidence, 75)
+  assert.match(result.text, /Уверенность, %: 75/)
+  const attempts = await readLines(dir, 'attempts.jsonl')
+  assert.equal(attempts.at(-1).confidence, 75)
+})
+
+test('learn_check with an untouched confidence keeps verdicts and never adds a guess note', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-check-null-'))
+  t.after(() => removeTemp(cwd))
+  const dir = join(cwd, 'learning')
+  await saveLesson(dir, {
+    schemaVersion: 2, id: 'lesson-check-null', topic: 'Дроби', goal: 'Складывать дроби', probes: [], approved: true,
+    nodes: [{ id: 'n1', title: 'Общий знаменатель', needs: [], done: false, predicted: true, debt: 0 }],
+  })
+  let chooseCorrect = false
+  const h = harness(cwd, questions => questions.map(q => {
+    if (q.id === 'learn:answer') {
+      return { id: q.id, selected: [chooseCorrect ? 'Привести к общему знаменателю' : 'Сложить знаменатели'] }
+    }
+    if (q.id === 'learn:confidence') return { id: q.id, selected: [] }
+    if (q.id === 'learn:thoughts') return { id: q.id, selected: [] }
+    throw new Error('Неожиданный вопрос: ' + q.id)
+  }))
+  const check = {
+    node: 'n1', question: 'Что сначала?', correct: 'Привести к общему знаменателю',
+    wrong: ['Сложить знаменатели', 'Перемножить числители'], explanation: 'Нужны одинаковые части.', goal_check: false,
+  }
+  const wrong = await h.call('learn_check', check)
+  const parsedWrong = JSON.parse(wrong.text)
+  assert.equal(parsedWrong.result, 'НЕВЕРНО, выбрано: Сложить знаменатели')
+  assert.equal(parsedWrong.confidence, null)
+  assert.equal('note' in parsedWrong, false)
+  assert.doesNotMatch(wrong.text, /уверенная ошибка|догадк/)
+  assert.equal(wrong.view.items[0].confidence, null)
+
+  chooseCorrect = true
+  const reexplanation = 'Представьте две пиццы разного размера, разрезанные на разные доли. Сначала выразим обе доли в одинаковых кусочках.'
+  const right = await h.call('learn_check', { ...check, question: 'Что сделать перед сложением?', reexplanation })
+  const parsedRight = JSON.parse(right.text)
+  assert.equal(parsedRight.result, 'верно')
+  assert.equal(parsedRight.confidence, null)
+  assert.equal('note' in parsedRight, false)
+  assert.doesNotMatch(right.text, /догадк/)
+  assert.equal(right.view.items[0].confidence, null)
+})
+
+test('learn_check custom answer with untouched confidence stores null through learn_assess', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-check-free-null-'))
+  t.after(() => removeTemp(cwd))
+  const dir = join(cwd, 'learning')
+  await saveLesson(dir, {
+    schemaVersion: 2, id: 'lesson-check-free-null', topic: 'Дроби', goal: 'Складывать дроби', probes: [], approved: true,
+    nodes: [{ id: 'n1', title: 'Общий знаменатель', needs: [], done: false, predicted: true, debt: 0 }],
+  })
+  const h = harness(cwd, questions => questions.map(q => {
+    if (q.id === 'learn:answer') return { id: q.id, selected: [], custom: 'Нужно привести дроби к общему знаменателю' }
+    if (q.id === 'learn:confidence') return { id: q.id, selected: [] }
+    if (q.id === 'learn:thoughts') return { id: q.id, selected: [], custom: 'Рассуждаю так' }
+    throw new Error('Неожиданный вопрос: ' + q.id)
+  }))
+  const check = {
+    node: 'n1', question: 'Что сделать с дробями?', correct: 'Привести к общему знаменателю',
+    wrong: ['Сложить знаменатели', 'Перемножить числители'], explanation: 'Нужны одинаковые части.', goal_check: false,
+  }
+  const pending = await h.call('learn_check', check)
+  assert.match(pending.text, /Свободный ответ: Нужно привести дроби к общему знаменателю/)
+  assert.match(pending.text, /Уверенность, %: null/)
+  assert.equal(pending.view.items[0].confidence, null)
+  assert.equal(pending.view.status, 'Ожидает оценки')
+  let lesson = await loadLesson(dir)
+  assert.equal(lesson.nodes[0].pending.confidence, null)
+  const assessed = await h.call('learn_assess', { node: 'n1', correct: true, feedback: 'Смысл верен.' })
+  assert.equal(JSON.parse(assessed.text).confidence, null)
+  lesson = await loadLesson(dir)
+  assert.equal(lesson.nodes[0].pending, null)
+})
+
+test('predict, recap and problem accept an untouched confidence as null', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-open-null-'))
+  t.after(() => removeTemp(cwd))
+  const dir = join(cwd, 'learning')
+  await saveLesson(dir, {
+    schemaVersion: 2, id: 'lesson-open-null', topic: 'Дроби', goal: 'Складывать дроби', probes: [], approved: true,
+    nodes: [{ id: 'n1', title: 'Общий знаменатель', needs: [], done: false, predicted: true, debt: 0 }],
+  })
+  const longAnswer = 'Сначала привожу дроби к общему знаменателю, затем складываю числители.'
+  const h = harness(cwd, questions => questions.map(q => {
+    if (q.id === 'learn:answer') return { id: q.id, selected: [], custom: longAnswer }
+    if (q.id === 'learn:confidence') return { id: q.id, selected: [] }
+    throw new Error('Неожиданный вопрос: ' + q.id)
+  }))
+  const predict = await h.call('learn_predict', { node: 'n1', question: 'Сколько получится?' })
+  assert.equal(predict.view.items[0].confidence, null)
+  assert.match(predict.text, new RegExp(`Прогноз ученика: ${longAnswer.slice(0, 20)}`))
+  const lesson = await loadLesson(dir)
+  lesson.nodes[0].done = true
+  await saveLesson(dir, lesson)
+  const recap = await h.call('learn_recap')
+  assert.equal(recap.view.items[0].confidence, null)
+  assert.match(recap.text, /Объяснение ученика: Сначала привожу дроби/)
+  assert.equal((await loadLesson(dir)).recap, longAnswer)
+  const problem = await h.call('learn_problem', { problem: 'Сложите 1/3 и 1/6' })
+  assert.equal(problem.view.items[0].confidence, null)
+  assert.match(problem.text, /Уверенность, %: null/)
+  const attempts = await readLines(dir, 'attempts.jsonl')
+  assert.equal(attempts.at(-1).confidence, null)
+})

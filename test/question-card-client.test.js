@@ -69,27 +69,47 @@ test('learning card selector takes only well-formed learn:_ questions and falls 
   ]), null, 'an unknown learning question falls back')
 })
 
-test('learning answer batch carries choice or custom, confidence 0-100 and thoughts and requires every choice', async () => {
+test('learning answer batch carries choice or custom, confidence only when set and thoughts and requires every choice', async () => {
   const client = await loadClient()
   const batch = questions()
   const draft = client.initialLearningDraft(batch)
   assert.deepEqual(draft, {
     'learn:answer:0': { selected: null, custom: '' },
-    'learn:confidence:0': 50,
+    'learn:confidence:0': null,
     'learn:answer:1': { selected: null, custom: '' },
-    'learn:confidence:1': 50,
+    'learn:confidence:1': null,
     'learn:thoughts': '',
   })
   assert.equal(client.buildLearningAnswer(batch, draft), null)
   draft['learn:answer:0'] = { selected: 'Правильный', custom: '' }
-  draft['learn:confidence:0'] = 0
   assert.equal(client.buildLearningAnswer(batch, draft), null, 'the second choice is still unanswered')
   draft['learn:answer:1'] = { selected: 'Неверный', custom: '' }
-  draft['learn:confidence:1'] = 100
+  assert.deepEqual(client.buildLearningAnswer(batch, draft), {
+    answers: [
+      { id: 'learn:answer:0', selected: ['Правильный'] },
+      { id: 'learn:confidence:0', selected: [] },
+      { id: 'learn:answer:1', selected: ['Неверный'] },
+      { id: 'learn:confidence:1', selected: [] },
+      { id: 'learn:thoughts', selected: [] },
+    ],
+  }, 'an untouched slider is sent without confidence, not as 50')
+  draft['learn:confidence:0'] = 0
+  draft['learn:confidence:1'] = 50
   assert.deepEqual(client.buildLearningAnswer(batch, draft), {
     answers: [
       { id: 'learn:answer:0', selected: ['Правильный'] },
       { id: 'learn:confidence:0', selected: [], custom: '0' },
+      { id: 'learn:answer:1', selected: ['Неверный'] },
+      { id: 'learn:confidence:1', selected: [], custom: '50' },
+      { id: 'learn:thoughts', selected: [] },
+    ],
+  }, 'explicit 0 and explicit 50 are sent as values')
+  draft['learn:confidence:0'] = 100
+  draft['learn:confidence:1'] = 100
+  assert.deepEqual(client.buildLearningAnswer(batch, draft), {
+    answers: [
+      { id: 'learn:answer:0', selected: ['Правильный'] },
+      { id: 'learn:confidence:0', selected: [], custom: '100' },
       { id: 'learn:answer:1', selected: ['Неверный'] },
       { id: 'learn:confidence:1', selected: [], custom: '100' },
       { id: 'learn:thoughts', selected: [] },
@@ -113,6 +133,16 @@ test('learning answer batch carries choice or custom, confidence 0-100 and thoug
   })
   draft['learn:answer:1'] = { selected: 'Такого варианта нет', custom: '' }
   assert.equal(client.buildLearningAnswer(batch, draft), null)
+  draft['learn:answer:1'] = { selected: 'Неверный', custom: '' }
+  draft['learn:confidence:0'] = 'abc'
+  draft['learn:confidence:1'] = ''
+  assert.deepEqual(client.buildLearningAnswer(batch, draft).answers, [
+    { id: 'learn:answer:0', selected: [], custom: 'Свободный ответ' },
+    { id: 'learn:confidence:0', selected: [] },
+    { id: 'learn:answer:1', selected: ['Неверный'] },
+    { id: 'learn:confidence:1', selected: [] },
+    { id: 'learn:thoughts', selected: [], custom: 'Мои мысли' },
+  ], 'empty and non-numeric confidence are not values')
 })
 
 test('open learning questions use one big answer field, confidence and Не знаю', async () => {
@@ -125,9 +155,15 @@ test('open learning questions use one big answer field, confidence and Не зн
   const own = pending(batch)
   assert.equal(client.selectLearningQuestion({ pendingInteraction: own }), own)
   const draft = client.initialLearningDraft(batch)
-  assert.deepEqual(draft, { 'learn:answer': '', 'learn:confidence': 50 })
+  assert.deepEqual(draft, { 'learn:answer': '', 'learn:confidence': null })
   assert.equal(client.buildLearningAnswer(batch, draft), null)
   draft['learn:answer'] = 'Не знаю'
+  assert.deepEqual(client.buildLearningAnswer(batch, draft), {
+    answers: [
+      { id: 'learn:answer', selected: [], custom: 'Не знаю' },
+      { id: 'learn:confidence', selected: [] },
+    ],
+  })
   draft['learn:confidence'] = 100
   assert.deepEqual(client.buildLearningAnswer(batch, draft), {
     answers: [
@@ -156,6 +192,16 @@ test('learning draft rounds-trips by stable key, ignores another composition and
   draft['learn:confidence:1'] = 30
   draft['learn:thoughts'] = 'Рассуждал так'
   const storage = memoryStorage()
+  const untouched = client.initialLearningDraft(batch)
+  assert.equal(client.learningDraftHasInput(batch, untouched), false)
+  assert.equal(client.saveLearningDraft('question:session-1:call-0', batch, untouched, storage), true)
+  assert.deepEqual(client.readLearningDraft('question:session-1:call-0', batch, storage), untouched)
+  const half = client.initialLearningDraft(batch)
+  half['learn:confidence:0'] = 50
+  assert.equal(client.learningDraftHasInput(batch, half), true, 'explicit 50 counts as input')
+  const zero = client.initialLearningDraft(batch)
+  zero['learn:confidence:0'] = 0
+  assert.equal(client.learningDraftHasInput(batch, zero), true, 'explicit 0 counts as input')
   assert.equal(client.saveLearningDraft('question:session-1:call-1', batch, draft, storage), true)
   assert.deepEqual(client.readLearningDraft('question:session-1:call-1', batch, storage), draft)
   assert.equal(client.readLearningDraft('question:session-1:call-2', batch, storage), null)
@@ -175,6 +221,22 @@ test('learning draft rounds-trips by stable key, ignores another composition and
   assert.deepEqual(client.readLearningDraft('question:session-2:call-2', open, storage), openDraft)
   assert.equal(client.saveLearningDraft('question:session-2:call-3', open, { ...openDraft, 'learn:confidence': 150 }, storage), true)
   assert.equal(client.readLearningDraft('question:session-2:call-3', open, storage)['learn:confidence'], 100)
+  assert.equal(client.saveLearningDraft('question:session-2:call-4', open, { ...openDraft, 'learn:confidence': 50 }, storage), true)
+  assert.deepEqual(client.readLearningDraft('question:session-2:call-4', open, storage), {
+    'learn:answer': 'Мой прогноз', 'learn:confidence': 50,
+  }, 'an explicit 50 survives the draft round-trip')
+  assert.equal(client.saveLearningDraft('question:session-2:call-5', open, { ...openDraft, 'learn:confidence': 'abc' }, storage), true)
+  assert.deepEqual(client.readLearningDraft('question:session-2:call-5', open, storage), {
+    'learn:answer': 'Мой прогноз', 'learn:confidence': null,
+  }, 'a non-numeric saved confidence is not restored as 50')
+  assert.equal(client.saveLearningDraft('question:session-2:call-6', open, openDraft, storage), true)
+  const legacy = JSON.parse(storage.getItem('dsh-learning:draft:question:session-2:call-6'))
+  legacy.version = 1
+  legacy.values['learn:confidence'] = 50
+  storage.setItem('dsh-learning:draft:question:session-2:call-6', JSON.stringify(legacy))
+  assert.equal(client.readLearningDraft('question:session-2:call-6', open, storage), null,
+    'a 0.3.0 draft is discarded instead of treating its default 50 as explicit')
+  assert.equal(storage.getItem('dsh-learning:draft:question:session-2:call-6'), null)
 
   const broken = {
     getItem() { throw new Error('нет доступа') },
