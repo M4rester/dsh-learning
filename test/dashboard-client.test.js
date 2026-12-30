@@ -428,6 +428,193 @@ test('opening a practice session and copying text degrade honestly', async () =>
   assert.equal(await client.copyPracticeText('текст', { clipboard: { writeText: async () => { throw new Error('нет доступа') } } }), false)
 })
 
+test('review groups are recalculated by browser-local day and lesson scope', async () => {
+  const client = await loadClient()
+  const now = new Date(2026, 5, 10, 12, 0, 0)
+  const props = [
+    { id: 'p1', text: 'Просрочена', status: 'review', lessonIds: ['a'], review: { due: new Date(2026, 5, 9, 23, 0).toISOString() } },
+    { id: 'p2', text: 'Сегодня', status: 'review', lessonIds: ['a'], review: { due: new Date(2026, 5, 10, 8, 0).toISOString() } },
+    { id: 'p3', text: 'Предстоит', status: 'learned', lessonIds: ['a'], review: { due: new Date(2026, 5, 12, 9, 0).toISOString() } },
+    { id: 'p4', text: 'Без срока', status: 'review', lessonIds: ['a'], review: null },
+    { id: 'p5', text: 'Не проверялась', status: 'unchecked', lessonIds: ['a'], review: null },
+    { id: 'p6', text: 'Чужой урок', status: 'review', lessonIds: ['b'], review: { due: new Date(2026, 5, 8, 9, 0).toISOString() } },
+  ]
+  const groups = client.dashboardReviewGroups(props, { lessonId: 'a', now })
+  assert.deepEqual(groups.overdue.map(p => p.id), ['p1'])
+  assert.deepEqual(groups.today.map(p => p.id), ['p2'])
+  assert.deepEqual(groups.upcoming.map(p => p.id), ['p3'])
+  assert.deepEqual(groups.unscheduled.map(p => p.id), ['p4'])
+  assert.deepEqual(groups.unchecked.map(p => p.id), ['p5'])
+  const all = client.dashboardReviewGroups(props, { lessonId: null, now })
+  assert.deepEqual(all.overdue.map(p => p.id), ['p6', 'p1'], 'в охвате «все» сортировка по сроку')
+  const realAll = client.dashboardReviewGroups([
+    { id: 'x1', status: 'review', lessonIds: ['all'], review: { due: new Date(2026, 5, 8, 9, 0).toISOString() } },
+    { id: 'x2', status: 'review', lessonIds: ['b'], review: { due: new Date(2026, 5, 8, 9, 0).toISOString() } },
+  ], { lessonId: 'all', now })
+  assert.deepEqual(realAll.overdue.map(p => p.id), ['x1'],
+    'реальный урок с id all не превращается в охват «все уроки»')
+  const near = client.dashboardReviewGroups([
+    { id: 'a1', status: 'review', lessonIds: ['a'], review: { due: new Date(2026, 5, 9, 23, 59, 30).toISOString() } },
+    { id: 'a2', status: 'review', lessonIds: ['a'], review: { due: new Date(2026, 5, 10, 0, 0, 30).toISOString() } },
+  ], { lessonId: 'a', now })
+  assert.deepEqual(near.overdue.map(p => p.id), ['a1'], 'до локальной полуночи — просрочено')
+  assert.deepEqual(near.today.map(p => p.id), ['a2'], 'после локальной полуночи — сегодня')
+  assert.deepEqual(client.dashboardReviewGroups([], { lessonId: 'a', now }).today, [])
+})
+
+test('review reason uses only available data and keeps confidence null as unspecified', async () => {
+  const client = await loadClient()
+  const now = new Date(2026, 5, 10, 12, 0, 0)
+  const past = new Date(2026, 5, 8, 9, 0).toISOString()
+  assert.match(client.reviewReason({ status: 'unchecked', lastPractice: null }, now), /Практики по этой идее ещё не было/)
+  const error = client.reviewReason({
+    status: 'review', review: { due: past },
+    lastPractice: { at: new Date(2026, 5, 7, 9, 0).toISOString(), solved: false, hints: 1, confidence: null },
+  }, now)
+  assert.match(error, /Последняя практика с ошибкой/)
+  assert.match(error, /подсказкой/)
+  assert.match(error, /Срок повторения наступил/)
+  assert.ok(!error.includes('null'), 'null-уверенность не попадает в текст')
+  const low = client.reviewReason({
+    status: 'review', review: { due: past },
+    lastPractice: { at: null, solved: true, hints: 0, confidence: 25 },
+  }, now)
+  assert.match(low, /Низкая уверенность/)
+  assert.match(low, /25%/)
+  const hint = client.reviewReason({
+    status: 'review', review: { due: past },
+    lastPractice: { at: null, solved: true, hints: 2, confidence: 90 },
+  }, now)
+  assert.match(hint, /была подсказка/)
+  assert.ok(!hint.includes('Низкая уверенность'))
+  const learned = client.reviewReason({
+    status: 'learned', review: { due: new Date(2026, 5, 12, 9, 0).toISOString() },
+    lastPractice: { at: null, solved: true, hints: 0, confidence: 80 },
+  }, now)
+  assert.match(learned, /Плановое повторение/)
+  const noDue = client.reviewReason({
+    status: 'review', review: null,
+    lastPractice: { at: null, solved: true, hints: 0, confidence: null },
+  }, now)
+  assert.match(noDue, /Срок повторения не назначен/)
+  assert.equal(client.reviewReason(null), 'Данных об идее нет.')
+})
+
+test('history rows combine practice and unfinished attempts with lesson and result filters', async () => {
+  const client = await loadClient()
+  const now = new Date(2026, 5, 10, 12, 0, 0)
+  const data = {
+    sources: [
+      { lesson: 'a', proposition: 'p1' },
+      { lesson: 'b', proposition: 'p2' },
+    ],
+    propositions: [{ id: 'p1', text: 'Идея 1' }, { id: 'p2', text: 'Идея 2' }],
+    practice: [
+      { at: new Date(2026, 5, 10, 9, 0).toISOString(), attempt: 't1', targets: ['p1'], solved: true, confidence: null, hints: 0, problem: 'Задача 1', lessonIds: ['a'] },
+      { at: new Date(2026, 5, 9, 9, 0).toISOString(), attempt: 't2', targets: ['p2'], solved: false, confidence: 30, hints: 1, problem: 'Задача 2', lessonIds: ['b'] },
+      { at: new Date(2026, 5, 8, 9, 0).toISOString(), attempt: 't3', targets: ['p3'], solved: true, problem: 'Старая', lessonIds: [] },
+      { at: new Date(2026, 3, 1, 9, 0).toISOString(), attempt: 't4', targets: ['p1'], solved: true, problem: 'Вне периода', lessonIds: ['a'] },
+    ],
+    attempts: [
+      { attempt: 't5', problem: 'Ожидает', answered: true, at: new Date(2026, 5, 10, 10, 0).toISOString(), lesson: 'a' },
+      { attempt: 't6', problem: 'Не завершена', at: new Date(2026, 5, 10, 11, 0).toISOString() },
+      { attempt: 't1', problem: 'Уже оценена', answered: true, at: new Date(2026, 5, 10, 9, 0).toISOString(), lesson: 'a' },
+      { attempt: 't7', at: new Date(2026, 5, 10, 11, 0).toISOString() },
+    ],
+  }
+  const all = client.dashboardHistoryRows(data, { lessonId: null, period: '30', result: 'all', now })
+  assert.deepEqual(all.map(row => `${row.kind}:${row.attempt}`),
+    ['attempt:t6', 'attempt:t5', 'practice:t1', 'practice:t2', 'practice:t3'])
+  const a = client.dashboardHistoryRows(data, { lessonId: 'a', period: '30', result: 'all', now })
+  assert.deepEqual(a.map(row => row.attempt), ['t5', 't1'],
+    'урок a: практика t1 и ожидающая t5; записи без однозначного урока не попадают')
+  const b = client.dashboardHistoryRows(data, { lessonId: 'b', period: '30', result: 'all', now })
+  assert.deepEqual(b.map(row => row.attempt), ['t2'])
+  assert.deepEqual(client.dashboardHistoryRows(data, { lessonId: null, period: '30', result: 'error', now }).map(row => row.attempt), ['t2'])
+  assert.deepEqual(client.dashboardHistoryRows(data, { lessonId: null, period: '30', result: 'waiting', now }).map(row => row.attempt), ['t5'])
+  assert.deepEqual(client.dashboardHistoryRows(data, { lessonId: null, period: '30', result: 'unfinished', now }).map(row => row.attempt), ['t6'])
+  assert.deepEqual(client.dashboardHistoryRows(data, { lessonId: 'a', period: '7', result: 'success', now }).map(row => row.attempt), ['t1'],
+    'период, урок и результат комбинируются')
+  const old = client.dashboardHistoryRows(data, { lessonId: null, period: 'all', result: 'all', now })
+  assert.ok(old.some(row => row.attempt === 't4'))
+  const t1 = old.find(row => row.attempt === 't1')
+  assert.equal(t1.confidence, null, 'confidence null сохраняется как «не указано»')
+  assert.deepEqual(t1.ideas, [{ id: 'p1', text: 'Идея 1' }])
+  assert.equal(old.find(row => row.attempt === 't3').lessonIds.length, 0, 'старая запись без однозначного урока')
+  assert.equal(old.find(row => row.attempt === 't6').result, 'unfinished')
+
+  const realAll = client.dashboardHistoryRows({
+    propositions: [{ id: 'p1' }, { id: 'p2' }],
+    practice: [
+      { at: new Date(2026, 5, 10, 9, 0).toISOString(), attempt: 'ta', targets: ['p1'], solved: true, lessonIds: ['all'], problem: 'Урок all' },
+      { at: new Date(2026, 5, 10, 9, 0).toISOString(), attempt: 'tb', targets: ['p2'], solved: true, lessonIds: ['b'], problem: 'Урок b' },
+    ],
+    attempts: [],
+  }, { lessonId: 'all', period: '30', result: 'all', now })
+  assert.deepEqual(realAll.map(row => row.attempt), ['ta'],
+    'реальный урок all не смешивается с остальными уроками')
+})
+
+test('next dashboard action handles the all-lessons scope', async () => {
+  const client = await loadClient()
+  const base = {
+    lesson: null,
+    lessons: [{ id: 'a', topic: 'A' }],
+    propositions: [
+      { id: 'p1', text: 'Идея 1', status: 'review', lessonIds: ['a'] },
+      { id: 'p2', text: 'Идея 2', status: 'learned', lessonIds: ['b'] },
+    ],
+    summary: { scope: 'all', reviewCount: 0, attempts: 1, errors: 0, nodesDone: 0, nodesTotal: 0 },
+  }
+  const due = client.nextDashboardAction({ ...base, summary: { ...base.summary, reviewCount: 1 } })
+  assert.match(due.label, /Повторить 1 идею по всем урокам: «Идея 1»/)
+  assert.equal(due.tab, 'review')
+  assert.equal(due.practice, undefined)
+  const clean = client.nextDashboardAction(base)
+  assert.match(clean.label, /Всё повторено по всем урокам/)
+  assert.equal(clean.practice, true)
+  assert.equal(clean.allLessons, true)
+  const none = client.nextDashboardAction({ ...base, lessons: [], summary: { ...base.summary, scope: 'all' } })
+  assert.match(none.label, /Начните урок/)
+  const text = client.buildPracticeRequest({ allLessons: true })
+  assert.match(text, /по идеям из всех уроков/)
+  assert.match(text, /Решение заранее не показывай/)
+})
+
+test('badges, confidence text, pseudo-all scope and plan debt are explicit', async () => {
+  const client = await loadClient()
+  assert.deepEqual(client.knowledgeBadge('learned'), { kind: 'done', symbol: '✓', label: 'Изучено' })
+  assert.deepEqual(client.knowledgeBadge('review'), { kind: 'review', symbol: '↻', label: 'Требует повторения' })
+  assert.deepEqual(client.knowledgeBadge('unchecked'), { kind: 'idle', symbol: '○', label: 'Ещё не проверено' })
+  assert.deepEqual(client.HISTORY_RESULTS.map(item => item.value), ['all', 'success', 'error', 'waiting', 'unfinished'])
+  assert.equal(client.formatDashboardConfidence(null), 'не указана')
+  assert.equal(client.formatDashboardConfidence(undefined), 'не указана')
+  assert.equal(client.formatDashboardConfidence(0), '0%')
+  assert.equal(client.formatDashboardConfidence(80), '80%')
+  assert.equal(client.isPseudoAllLesson([{ id: 'a' }], 'all'), true)
+  assert.equal(client.isPseudoAllLesson([{ id: 'all' }], 'all'), false, 'реальный урок all не затеняется')
+  assert.equal(client.isPseudoAllLesson([], 'all'), false)
+  assert.equal(client.isPseudoAllLesson([{ id: 'a' }], 'a'), false)
+  const debt = client.planDebtNodes({ nodes: [
+    { id: 'n1', debt: 2 }, { id: 'n2', needsReexplain: true }, { id: 'n3', debt: 0 }, null,
+  ] })
+  assert.deepEqual(debt.map(node => node.id), ['n1', 'n2'])
+  assert.deepEqual(client.planDebtNodes(null), [])
+  assert.equal(client.propositionsInScope([{ id: 'p1', lessonIds: ['a'] }, { id: 'p2', lessonIds: ['b'] }], 'a').length, 1)
+  assert.equal(client.propositionsInScope([{ id: 'p1' }, { id: 'p2' }], null).length, 2)
+  assert.equal(client.propositionsInScope([{ id: 'p1', lessonIds: ['all'] }, { id: 'p2', lessonIds: ['b'] }], 'all').length, 1,
+    'id all — обычный id урока')
+
+  const lessons = [{ id: 'a', topic: 'Тема A' }, { id: 'b', topic: 'Тема B' }]
+  assert.deepEqual(client.practiceLessonFor({ lesson: { id: 'b', topic: 'Тема B' } }, lessons, ['a']),
+    { lessonId: 'b', lessonTopic: 'Тема B' }, 'выбранный урок важнее списка идеи')
+  assert.deepEqual(client.practiceLessonFor({ lesson: null }, lessons, ['a']),
+    { lessonId: 'a', lessonTopic: 'Тема A' }, 'в охвате «все» берётся единственный урок идеи')
+  assert.deepEqual(client.practiceLessonFor({ lesson: null }, lessons, ['a', 'b']),
+    { lessonId: '', lessonTopic: '' }, 'неоднозначный урок не подставляется')
+  assert.deepEqual(client.practiceLessonFor({ lesson: null }, lessons, []), { lessonId: '', lessonTopic: '' })
+})
+
 test('practice failure notice stays Russian and never leaks internal API errors', async () => {
   const client = await loadClient()
   const unavailable = client.practiceFailureNotice({
