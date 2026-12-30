@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, stat, symlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from '../lib/index.js'
+import { loadLesson } from '../lib/store.js'
 import { loadTools } from '../test-helpers/tools.js'
 import { removeTemp } from '../test-helpers/temp.js'
 
@@ -240,7 +241,11 @@ test('learning tools still write learning/ while the registered guard is active'
   })
   const exec = { agent: { session: { header: { cwd } } } }
   await tools.get('learn_start').execute({ topic: 'Тема', goal: 'Цель' }, exec)
-  const lesson = JSON.parse(await readFile(join(cwd, 'learning', 'lesson.json'), 'utf8'))
+  const dir = join(cwd, 'learning')
+  const index = JSON.parse(await readFile(join(dir, 'lessons', 'index.json'), 'utf8'))
+  assert.equal(index.schemaVersion, 1)
+  assert.equal(index.lessons.length, 1)
+  const lesson = await loadLesson(dir)
   assert.equal(lesson.topic, 'Тема')
   assert.equal(lesson.goal, 'Цель')
   h.dispose()

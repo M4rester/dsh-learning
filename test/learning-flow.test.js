@@ -33,6 +33,8 @@ test('полный урок, свободный ответ, восстановл
   }
   const dir = join(cwd, 'learning')
   await call('learn_start', { topic: 'Дроби', goal: 'Складывать дроби' })
+  const lessonId = (await loadLesson(dir)).id
+  assert.match(lessonId, /^[0-9a-f-]{36}$/)
   await call('learn_probe', { questions: [{
     skill: 'Общий знаменатель', question: 'Что такое знаменатель?', correct: 'Число частей',
     wrong: ['Числитель', 'Сумма'], explanation: 'Он задаёт число частей.',
@@ -62,6 +64,8 @@ test('полный урок, свободный ответ, восстановл
   await call('learn_save', save)
   assert.equal((await readLines(dir, 'propositions.jsonl')).length, 1)
   assert.equal((await readLines(dir, 'sources.jsonl')).length, 1)
+  assert.equal((await readLines(dir, 'sources.jsonl'))[0].lesson, lessonId)
+  assert.equal((await readLines(dir, 'propositions.jsonl'))[0].source.lesson, lessonId)
   await assert.rejects(call('learn_plan', plan, [['Начинаем']]), /уже сохранён/)
   const problem = await call('learn_problem', { problem: 'Сложите 1/3 и 1/6' }, ['1/2', '75'])
   const attempt = /attempt: ([\w-]+)/.exec(problem.text)[1]
@@ -69,6 +73,8 @@ test('полный урок, свободный ответ, восстановл
   await call('learn_grade', grade)
   await call('learn_grade', grade)
   assert.equal((await readLines(dir, 'practice.jsonl')).length, 1)
+  assert.equal((await readLines(dir, 'attempts.jsonl'))[0].lesson, lessonId)
+  assert.equal((await readLines(dir, 'practice.jsonl'))[0].lesson, lessonId)
   assert.equal(JSON.parse((await tools.get('learn_graph').execute({}, exec))).text.includes('due'), true)
 })
 
