@@ -615,6 +615,171 @@ test('badges, confidence text, pseudo-all scope and plan debt are explicit', asy
   assert.deepEqual(client.practiceLessonFor({ lesson: null }, lessons, []), { lessonId: '', lessonTopic: '' })
 })
 
+test('graph layout packs components, flags cycles and missing links, and wraps labels', async () => {
+  const client = await loadClient()
+  assert.equal(client.GRAPH_LARGE_NODE_LIMIT, 300)
+  assert.deepEqual(client.wrapGraphText('короткий текст', 29), ['короткий текст'])
+  const wrapped = client.wrapGraphText('a'.repeat(60), 29)
+  assert.equal(wrapped.length, 3)
+  assert.ok(wrapped.every(line => line.length <= 29))
+  const long = client.wrapGraphText('один два три четыре пять шесть семь восемь', 12)
+  assert.ok(long.every(line => line.length <= 12))
+  assert.ok(long.length > 1)
+  assert.deepEqual(client.wrapGraphText('', 10), [''])
+
+  const props = [
+    { id: 'p3', text: 'Вывод', status: 'learned' },
+    { id: 'p1', text: 'Основа', status: 'review' },
+    { id: 'p2', text: 'Середина', status: 'unchecked' },
+    { id: 'p4', text: 'Изолированная', status: 'unchecked' },
+  ]
+  const chains = [
+    { premises: ['p1'], conclusion: 'p2' },
+    { premises: ['p2'], conclusion: 'p3' },
+    { premises: ['p1'], conclusion: 'p2' },
+    { premises: ['p3'], conclusion: 'p1' },
+    { premises: ['p1'], conclusion: 'p99' },
+    { premises: ['p99'], conclusion: 'p3' },
+  ]
+  const layout = client.buildGraphLayout(props, chains)
+  assert.equal(layout.nodes.length, 4)
+  assert.equal(layout.edges.length, 3, 'дубль p1→p2 схлопнут')
+  assert.equal(layout.missingCount, 2)
+  assert.ok(layout.missing.includes('p1→p99'))
+  assert.ok(layout.missing.includes('p99→p3'))
+  assert.equal(layout.backEdges.length, 1, 'цикл помечен, но рёбра и узлы остаются')
+  assert.equal(layout.components, 2, 'тройка связанных + изолированный узел')
+  const byId = new Map(layout.nodes.map(node => [node.id, node]))
+  assert.ok(byId.get('p1').y > byId.get('p3').y, 'уровень растёт по направлению рёбер')
+  assert.ok(byId.get('p2').y > byId.get('p1').y)
+  assert.ok(byId.get('p4').x > 240 && byId.get('p4').y >= 0, 'изолированный компонент упакован рядом')
+  assert.ok(byId.get('p1').h >= 42 + 18, 'высота узла учитывает строки текста')
+  assert.ok(layout.width > 0 && layout.height > 0)
+  assert.ok(client.graphEdgePath(layout.edges[0]).startsWith('M '))
+  assert.equal(client.graphEdgePath({ a: null, b: null, back: false }), '')
+  const empty = client.buildGraphLayout(null, null)
+  assert.equal(empty.nodes.length, 0)
+  assert.equal(empty.components, 0)
+  assert.ok(empty.width >= 1 && empty.height >= 1)
+})
+
+test('graph filters, chains, links, history, sources and next actions are pure', async () => {
+  const client = await loadClient()
+  const props = [
+    { id: 'p1', text: 'Переобучение модели', status: 'learned', lessonIds: ['a'] },
+    { id: 'p2', text: 'Ёмкость выборки', status: 'review', lessonIds: ['a'] },
+    { id: 'p3', text: 'Другая идея', status: 'unchecked', lessonIds: ['b'] },
+  ]
+  assert.deepEqual(client.graphFilterPropositions(props, { query: 'ПЕРЕОБУЧ' }).map(prop => prop.id), ['p1'])
+  assert.deepEqual(client.graphFilterPropositions(props, { query: 'емкость' }).map(prop => prop.id), ['p2'],
+    'поиск нечувствителен к регистру и ё/е')
+  assert.deepEqual(client.graphFilterPropositions(props, { query: 'p3' }).map(prop => prop.id), ['p3'],
+    'поиск по id')
+  assert.deepEqual(client.graphFilterPropositions(props, { status: 'review' }).map(prop => prop.id), ['p2'])
+  assert.deepEqual(client.graphFilterPropositions(props, { query: 'p', status: 'learned' }).map(prop => prop.id), ['p1'],
+    'поиск и статус комбинируются')
+  assert.deepEqual(client.graphFilterPropositions(props, { query: 'нет такого' }), [])
+  assert.equal(client.graphFilterPropositions(null, {}).length, 0)
+
+  const chains = [
+    { premises: ['p1', 'p2'], conclusion: 'p3' },
+    { premises: ['p1'], conclusion: 'p2' },
+    { premises: ['p2'], conclusion: 'p3' },
+    { premises: ['p2'], conclusion: 'p99' },
+  ]
+  assert.deepEqual(client.graphChainsFor(new Set(['p1', 'p2']), chains), [{ premises: ['p1'], conclusion: 'p2' }])
+  assert.deepEqual(client.graphNodeLinks(chains, 'p2'), { prerequisites: ['p1'], dependents: ['p3', 'p99'] })
+  assert.deepEqual(client.graphNodeLinks(null, 'p2'), { prerequisites: [], dependents: [] })
+
+  const practice = [
+    { at: new Date(2026, 5, 9, 9, 0).toISOString(), targets: ['p1'], solved: true, confidence: null, hints: 0, problem: 'Задача 1', lessonIds: ['a'] },
+    { at: new Date(2026, 5, 8, 9, 0).toISOString(), targets: ['p1'], solved: false, confidence: 30, hints: 1, problem: 'Задача 2', lessonIds: ['b'] },
+    { at: new Date(2026, 5, 7, 9, 0).toISOString(), targets: ['p2'], solved: false, problem: 'Чужая идея', lessonIds: ['a'] },
+  ]
+  const history = client.graphNodeHistory(practice, 'p1', 'a')
+  assert.deepEqual(history.map(row => row.problem), ['Задача 1'])
+  assert.equal(history[0].confidence, null, 'confidence null сохраняется как «не указано»')
+  assert.deepEqual(client.graphNodeHistory(practice, 'p1', null).map(row => row.problem), ['Задача 1', 'Задача 2'])
+  assert.deepEqual(client.graphNodeHistory(practice, 'p1', 'all'), [], 'урок all — обычный id')
+  assert.deepEqual(client.graphNodeHistory(practice, 'nope', null), [])
+
+  assert.match(client.knowledgeNextStep('unchecked'), /Пройдите практику/)
+  assert.match(client.knowledgeNextStep('review'), /Повторите идею/)
+  assert.match(client.knowledgeNextStep('learned'), /плановой практикой/)
+
+  const sources = client.graphSourceRows(
+    { id: 'p1', lessonIds: ['a', 'b'], source: { lesson: 'a', node: 'n1' } },
+    [{ lesson: 'a', node: 'n1', proposition: 'p1' }, { lesson: 'b', node: 'n2', proposition: 'p1' }],
+    [{ id: 'a', topic: 'Тема A' }],
+    ['n1', 'n3'], 'a',
+  )
+  assert.equal(sources.length, 2)
+  assert.deepEqual(sources[0], { lessonId: 'a', topic: 'Тема A', missingLesson: false, node: 'n1', nodeMissing: false })
+  assert.equal(sources[1].missingLesson, true, 'исчезнувший урок помечается')
+  assert.equal(sources[1].node, 'n2')
+  assert.equal(sources[1].nodeMissing, false, 'узел другого урока планом выбранного не проверяется')
+  const missingNode = client.graphSourceRows(
+    { id: 'p1', lessonIds: ['a'], source: { lesson: 'a', node: 'n9' } },
+    [], [{ id: 'a', topic: 'Тема A' }], ['n1'], 'a',
+  )
+  assert.equal(missingNode[0].nodeMissing, true, 'узел выбранного урока вне его плана помечается')
+  assert.equal(client.graphSourceRows(
+    { id: 'p1', lessonIds: ['a'], source: { lesson: 'a', node: 'n1' } }, [], [{ id: 'a', topic: 'A' }], null, 'a',
+  )[0].nodeMissing, false, 'без плана урока отсутствие узла не утверждается')
+  assert.deepEqual(client.graphSourceRows(null, null, null), [])
+})
+
+test('unknown knowledge status is treated as unchecked consistently', async () => {
+  const client = await loadClient()
+  assert.deepEqual(client.normalizeKnowledgeStatus('learned'), 'learned')
+  assert.deepEqual(client.normalizeKnowledgeStatus(undefined), 'unchecked')
+  assert.deepEqual(client.normalizeKnowledgeStatus('сломано'), 'unchecked')
+  assert.deepEqual(client.knowledgeBadge('сломано'), { kind: 'idle', symbol: '○', label: 'Ещё не проверено' })
+  assert.match(client.knowledgeNextStep('сломано'), /Пройдите практику/)
+  const props = [{ id: 'p1', text: 'Идея', status: 'сломано' }]
+  assert.deepEqual(client.graphFilterPropositions(props, { status: 'unchecked' }).map(prop => prop.id), ['p1'])
+  assert.deepEqual(client.graphFilterPropositions(props, { status: 'learned' }), [])
+})
+
+test('graph layout deduplicates nodes and viewport fit is consistent', async () => {
+  const client = await loadClient()
+  const layout = client.buildGraphLayout([
+    { id: 'p1', text: 'Первая' }, { id: 'p1', text: 'Дубль' }, { id: 'p2', text: 'Вторая' },
+  ], [{ premises: ['p1'], conclusion: 'p2' }])
+  assert.equal(layout.nodes.length, 2, 'дубли узлов отбрасываются')
+  assert.equal(layout.nodes.find(node => node.id === 'p1').text, 'Первая')
+  assert.equal(layout.edges.length, 1)
+  const fit = client.graphViewportFit({ width: 600, height: 400 }, { width: 1000, height: 600 })
+  const vbW = 1000 + client.GRAPH_VIEW_PADDING * 2
+  const vbH = 600 + client.GRAPH_VIEW_PADDING * 2
+  assert.ok(Math.abs(fit.scale - Math.min(600 / vbW, 400 / vbH)) < 1e-9)
+  assert.ok(Math.abs(fit.offsetX - (600 - vbW * fit.scale) / 2) < 1e-9)
+  assert.equal(client.graphViewportFit(null, null).scale, 1)
+})
+
+test('graph layout handles a synthetic graph above the large threshold', async () => {
+  const client = await loadClient()
+  const props = Array.from({ length: 320 }, (_, index) => ({
+    id: 'p' + index,
+    text: 'Идея номер ' + index,
+    status: index % 3 === 0 ? 'learned' : index % 3 === 1 ? 'review' : 'unchecked',
+  }))
+  const chains = []
+  for (let index = 1; index < 320; index++) {
+    chains.push({ premises: ['p' + (index - 1)], conclusion: 'p' + index })
+  }
+  const started = Date.now()
+  const layout = client.buildGraphLayout(props, chains)
+  const elapsed = Date.now() - started
+  assert.ok(props.length > client.GRAPH_LARGE_NODE_LIMIT)
+  assert.equal(layout.nodes.length, 320)
+  assert.equal(layout.edges.length, 319)
+  assert.equal(layout.backEdges.length, 0)
+  assert.equal(layout.components, 1)
+  assert.ok(elapsed < 5000, `раскладка 320 узлов заняла ${elapsed} мс`)
+  assert.ok(layout.width >= 240 && layout.height > 0)
+})
+
 test('practice failure notice stays Russian and never leaks internal API errors', async () => {
   const client = await loadClient()
   const unavailable = client.practiceFailureNotice({
