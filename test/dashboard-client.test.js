@@ -244,6 +244,7 @@ test('next dashboard action follows D5 rules and scopes due ideas to the lesson'
   })
   assert.match(saved.label, /Всё повторено/)
   assert.equal(saved.practice, true)
+  assert.equal(saved.button, 'Потренироваться')
   assert.equal(saved.tab, 'review')
 })
 
@@ -283,4 +284,169 @@ test('node recent activity links probes and practice through sources for the cur
   assert.equal(client.nodeRecentActivity(data, node, 2).length, 2)
   assert.equal(client.nodeRecentActivity(data, { id: 'missing', probes: [] }).length, 0)
   assert.equal(client.nodeRecentActivity(null, { id: 'n1', probes: [{ result: 'верно' }] }).length, 1)
+})
+
+test('practice request names only the selected idea and lesson in Russian', async () => {
+  const client = await loadClient()
+  assert.equal(client.PRACTICE_SOURCE, 'learningPractice')
+  const idea = client.buildPracticeRequest({
+    lessonId: 'lesson-1', lessonTopic: 'Дроби',
+    propositionId: 'p7', propositionText: 'Сложение дробей',
+  })
+  assert.match(idea, /Потренируй меня/)
+  assert.match(idea, /p7/)
+  assert.match(idea, /Сложение дробей/)
+  assert.match(idea, /lesson-1/)
+  assert.match(idea, /Дроби/)
+  assert.match(idea, /Решение заранее не показывай/)
+
+  const lesson = client.buildPracticeRequest({ lessonId: 'lesson-1', lessonTopic: 'Дроби' })
+  assert.match(lesson, /Потренируй меня по уроку/)
+  assert.match(lesson, /lesson-1/)
+  assert.match(lesson, /Дроби/)
+  assert.ok(!lesson.includes('p7'), 'запрос по уроку не подставляет чужую идею')
+
+  assert.equal(client.buildPracticeRequest({}), '')
+  assert.equal(client.buildPracticeRequest(null), '')
+  assert.equal(client.buildPracticeRequest({ propositionId: 'плохой id <x>' }), '',
+    'небезопасный id не попадает в запрос')
+  const longId = 'l'.repeat(128)
+  assert.ok(client.buildPracticeRequest({ lessonId: longId }).includes(longId),
+    'валидный id урока до 128 символов сохраняется')
+  assert.equal(client.buildPracticeRequest({ lessonId: 'l'.repeat(129) }), '',
+    'чересчур длинный id отклоняется')
+
+  const long = client.buildPracticeRequest({
+    propositionId: 'p1', propositionText: 'строка\nс\tтабом ' + 'я'.repeat(500),
+  })
+  assert.ok(!long.includes('\n') && !long.includes('\t'), 'управляющие символы заменены')
+  assert.ok(long.includes('строка с табом'))
+  assert.ok(long.length < 700, 'длинный текст ограничен')
+})
+
+test('practice capability is read lazily and tolerates missing services', async () => {
+  const client = await loadClient()
+  assert.deepEqual(client.practiceCapability(null), { canSend: false, canOpen: false })
+  const services = {
+    sessions: { using() {} },
+    uiWorkspace: { openSession() {} },
+  }
+  assert.deepEqual(client.practiceCapability({ get: name => services[name] }),
+    { canSend: true, canOpen: true })
+  assert.deepEqual(client.practiceCapability({ get: () => { throw new Error('нет сервиса') } }),
+    { canSend: false, canOpen: false })
+  let reads = 0
+  const late = { get: name => { reads += 1; return name === 'sessions' ? {} : { openSession() {} } } }
+  assert.deepEqual(client.practiceCapability(late), { canSend: false, canOpen: true },
+    'сервис без using не считается доступным')
+  assert.equal(reads, 2)
+})
+
+test('practice send uses sessions.using and the session-scoped conversation only', async () => {
+  const client = await loadClient()
+  const calls = []
+  const sent = []
+  const sessions = {
+    using(target, options, operation) {
+      calls.push({ target, options })
+      return Promise.resolve(operation({
+        binding: {
+          session: { getSnapshot: () => ({ openState: 'open' }) },
+          ctx: {
+            get: name => (name === 'conversation' ? { send: async text => { sent.push(text) } } : undefined),
+          },
+        },
+      }))
+    },
+  }
+  const appCtx = { get: key => (key === 'sessions' ? sessions : undefined) }
+  const ok = await client.sendPracticeRequest(appCtx, 'session-1', '  Потренируй меня  ')
+  assert.equal(ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].target, 'session-1')
+  assert.equal(calls[0].options.source, 'learningPractice')
+  assert.deepEqual(sent, ['Потренируй меня'])
+
+  await assert.rejects(client.sendPracticeRequest(null, 'session-1', 'текст'), error => error.code === 'practiceUnavailable')
+  await assert.rejects(client.sendPracticeRequest({ get: () => undefined }, 'session-1', 'текст'),
+    error => error.code === 'practiceUnavailable')
+  await assert.rejects(client.sendPracticeRequest(appCtx, 'session-1', '   '), error => error.code === 'practiceRequest')
+  await assert.rejects(client.sendPracticeRequest(appCtx, '', 'текст'), error => error.code === 'practiceSession')
+})
+
+test('practice send refuses non-open, foreign and conversation-less sessions', async () => {
+  const client = await loadClient()
+  const makeCtx = ({ snapshot = { openState: 'open' }, conversation = true, rejectWith } = {}) => {
+    const sent = []
+    const sessions = {
+      using(target, options, operation) {
+        if (rejectWith) return Promise.reject(rejectWith)
+        return Promise.resolve(operation({
+          binding: {
+            session: { getSnapshot: () => snapshot },
+            ctx: {
+              get: name => (name === 'conversation' && conversation
+                ? { send: async text => { sent.push(text) } } : undefined),
+            },
+          },
+        }))
+      },
+    }
+    return { sent, ctx: { get: name => (name === 'sessions' ? sessions : undefined) } }
+  }
+
+  const closed = makeCtx({ snapshot: { openState: 'error' } })
+  await assert.rejects(client.sendPracticeRequest(closed.ctx, 'session-1', 'текст'),
+    error => error.code === 'practiceSession')
+  assert.deepEqual(closed.sent, [], 'в неоткрытую сессию сообщение не уходит')
+
+  const noConversation = makeCtx({ conversation: false })
+  await assert.rejects(client.sendPracticeRequest(noConversation.ctx, 'session-1', 'текст'),
+    error => error.code === 'practiceUnavailable')
+
+  const foreign = makeCtx({ rejectWith: new Error('sessions.retain: unknown session session-x') })
+  await assert.rejects(client.sendPracticeRequest(foreign.ctx, 'session-x', 'текст'),
+    /unknown session/)
+})
+
+test('opening a practice session and copying text degrade honestly', async () => {
+  const client = await loadClient()
+  const opened = []
+  const ctx = { get: name => (name === 'uiWorkspace' ? { openSession: id => opened.push(id) } : undefined) }
+  assert.equal(client.openPracticeSession(ctx, 'session-1'), true)
+  assert.deepEqual(opened, ['session-1'])
+  assert.equal(client.openPracticeSession(ctx, ''), false)
+  assert.equal(client.openPracticeSession(null, 'session-1'), false)
+  assert.equal(client.openPracticeSession({ get: () => ({ openSession() { throw new Error('нет') } }) }, 'session-1'), false)
+
+  const copied = []
+  const nav = { clipboard: { writeText: async text => { copied.push(text) } } }
+  assert.equal(await client.copyPracticeText('текст', nav), true)
+  assert.deepEqual(copied, ['текст'])
+  assert.equal(await client.copyPracticeText('', nav), false)
+  assert.equal(await client.copyPracticeText('текст', null), false)
+  assert.equal(await client.copyPracticeText('текст', { clipboard: { writeText: async () => { throw new Error('нет доступа') } } }), false)
+})
+
+test('practice failure notice stays Russian and never leaks internal API errors', async () => {
+  const client = await loadClient()
+  const unavailable = client.practiceFailureNotice({
+    code: 'practiceUnavailable', message: 'Отправка сообщения со страницы недоступна в этой версии DSH.',
+  })
+  assert.match(unavailable, /Отправка из страницы недоступна/)
+  assert.match(unavailable, /Скопируйте текст запроса/)
+  assert.ok(!/conversation|session|error/i.test(unavailable.replace(/DSH/g, '')),
+    'технических деталей DSH в сообщении нет')
+
+  const session = client.practiceFailureNotice({
+    code: 'practiceSession', message: 'Сессия не открыта или недоступна для отправки.',
+  })
+  assert.match(session, /Сессия не открыта/)
+  assert.match(session, /Скопируйте текст запроса/)
+
+  const foreign = client.practiceFailureNotice(new Error('sessions.retain: unknown session session-x'))
+  assert.match(foreign, /Не удалось отправить запрос в сессию/)
+  assert.ok(!foreign.includes('sessions.retain') && !foreign.includes('session-x'),
+    'английский текст DSH не попадает в UI')
+  assert.match(client.practiceFailureNotice(null), /^Не удалось отправить запрос в сессию/)
 })
