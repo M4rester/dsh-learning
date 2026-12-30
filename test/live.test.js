@@ -205,3 +205,28 @@ test('live channel filters workspace subscribers by normalized cwd and keeps ses
   assert.equal(windows.length, 1, 'прямые и обратные слеши и регистр не мешают подписке')
   live.close()
 })
+
+test('live channel reports schedule changes to workspace subscribers and not to session subscribers', async () => {
+  const client = await loadClient()
+  const timers = fakeTimers()
+  const { sources, EventSource } = fakeEventSource()
+  const live = client.createLiveUpdates({ EventSource, ...timers, debounceMs: 250 })
+  const source = sources[0]
+  const project = []
+  const session = []
+  live.subscribeWorkspace('/Work/Project', update => project.push(update))
+  live.subscribeSession('session-1', update => session.push(update))
+  source.message(JSON.stringify({ type: 'schedule' }))
+  assert.equal(timers.size, 1)
+  timers.fire()
+  assert.equal(project.length, 1)
+  assert.deepEqual(project[0], { manualRefresh: false, events: [{ type: 'schedule' }] })
+  assert.equal(session.length, 0, 'смена расписания не привязана к сессии')
+  source.message(JSON.stringify({ type: 'schedule', sessionId: 'session-1', tool: 'learn_check' }))
+  timers.fire()
+  assert.equal(project.length, 2)
+  assert.equal(session.length, 0)
+  source.message(JSON.stringify({ type: 'other' }))
+  assert.equal(timers.size, 0, 'неизвестные события без sessionId/tool игнорируются')
+  live.close()
+})

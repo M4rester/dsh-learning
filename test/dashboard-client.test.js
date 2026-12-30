@@ -802,3 +802,51 @@ test('practice failure notice stays Russian and never leaks internal API errors'
     'английский текст DSH не попадает в UI')
   assert.match(client.practiceFailureNotice(null), /^Не удалось отправить запрос в сессию/)
 })
+
+test('reminder request builder and status metadata follow the server contract', async () => {
+  const client = await loadClient()
+  assert.deepEqual(client.buildReminderRequest('disable', { cwd: 'E:/A', time: 'bad', timeZone: 'bad' }),
+    { action: 'disable', cwd: 'E:/A' })
+  assert.deepEqual(client.buildReminderRequest('enable', { cwd: 'E:/A', time: ' 09:30 ', timeZone: ' Europe/Moscow ' }),
+    { action: 'enable', cwd: 'E:/A', time: '09:30', timeZone: 'Europe/Moscow' })
+  assert.deepEqual(client.buildReminderRequest('update', { cwd: 'E:/A', time: '09:30', timeZone: 'UTC' }),
+    { action: 'update', cwd: 'E:/A', time: '09:30', timeZone: 'UTC' })
+  assert.equal(client.buildReminderRequest('enable', { cwd: 'E:/A', time: '9:30', timeZone: 'UTC' }), null)
+  assert.equal(client.buildReminderRequest('enable', { cwd: 'E:/A', time: '24:00', timeZone: 'UTC' }), null)
+  assert.equal(client.buildReminderRequest('enable', { cwd: 'E:/A', time: '09:30', timeZone: 'Mars/Olympus' }), null)
+  assert.equal(client.buildReminderRequest('enable', { cwd: 'E:/A', time: '09:30' }), null)
+  assert.equal(client.buildReminderRequest('nope', { cwd: 'E:/A' }), null)
+  assert.equal(client.buildReminderRequest('enable', { cwd: 5, time: '09:30', timeZone: 'UTC' }).cwd, '')
+  assert.deepEqual(client.reminderStatusMeta({ state: 'active' }), { kind: 'done', label: 'Включено' })
+  assert.deepEqual(client.reminderStatusMeta({ state: 'orphaned' }), { kind: 'review', label: 'Задача не найдена' })
+  assert.deepEqual(client.reminderStatusMeta({ state: 'paused' }), { kind: 'review', label: 'На паузе' })
+  assert.deepEqual(client.reminderStatusMeta({ state: 'error' }), { kind: 'error', label: 'Ошибка проверки' })
+  assert.deepEqual(client.reminderStatusMeta({ state: 'disabled' }), { kind: 'idle', label: 'Выключено' })
+  assert.deepEqual(client.reminderStatusMeta({ state: 'unavailable' }), { kind: 'idle', label: 'Недоступно' })
+  assert.deepEqual(client.reminderStatusMeta(null), { kind: 'idle', label: 'Нет данных' })
+  assert.deepEqual(client.reminderTaskLines(null), [])
+  assert.deepEqual(client.reminderTaskLines({ status: 'active' }), [])
+  const lines = client.reminderTaskLines({
+    status: 'ended',
+    scheduledAt: '2026-06-10T06:00:00Z',
+    lastDelivery: { deliveredAt: '2026-06-09T06:00:00Z' },
+  })
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /^Последняя доставка: /)
+  assert.equal(lines.some(line => line.startsWith('Следующее срабатывание')), false)
+  assert.equal(client.reminderTaskLines({ status: 'active', scheduledAt: '2026-06-10T06:00:00Z' })[0]
+    .startsWith('Следующее срабатывание'), true)
+  assert.match(client.reminderTaskLines({ status: 'paused' })[0], /на паузе/)
+  assert.deepEqual(client.reminderTaskLines({
+    status: 'paused', scheduledAt: '2026-06-10T06:00:00Z',
+  }).some(line => line.startsWith('Следующее срабатывание')), false, 'у задания на паузе scheduledAt — не будущее срабатывание')
+  assert.equal(typeof client.browserReminderTimeZone(), 'string')
+  assert.ok(client.browserReminderTimeZone().length > 0)
+  assert.equal(client.normalizeReminderTimeInput('07:05'), '07:05')
+  assert.equal(client.normalizeReminderTimeInput('07:05:30'), '07:05:30')
+  assert.equal(client.normalizeReminderTimeInput('07:05:30.500'), '07:05:30.500')
+  assert.equal(client.normalizeReminderTimeInput('07:05:60'), null)
+  assert.deepEqual(client.buildReminderRequest('update', { cwd: 'E:/A', time: '09:30:15', timeZone: 'UTC' }),
+    { action: 'update', cwd: 'E:/A', time: '09:30:15', timeZone: 'UTC' })
+  assert.equal(client.normalizeReminderTimeZoneInput('Europe/Moscow'), 'Europe/Moscow')
+})

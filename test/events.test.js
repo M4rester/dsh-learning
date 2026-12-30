@@ -121,6 +121,19 @@ test('events route rejects non-GET and releases clients, route and listener on u
   assert.equal(second.res.writes, 1)
 })
 
+test('schedule changes are published as frames and the reminders route is registered', () => {
+  const h = host()
+  assert.ok(h.routes.get('/plugins/dsh-learning/reminders'), 'reminders route is registered')
+  assert.equal(typeof h.listeners.get('schedule/changed'), 'function')
+  const route = h.routes.get('/plugins/dsh-learning/events')
+  const { res } = openStream(route)
+  h.emit('schedule/changed')
+  assert.deepEqual(res.body.split('\n\n').filter(Boolean), ['data: {"type":"schedule"}'])
+  h.dispose()
+  assert.equal(h.listeners.has('schedule/changed'), false)
+  assert.equal(res.ended, true)
+})
+
 test('events add normalized cwd when the session has one and keep old frames otherwise', () => {
   const h = host()
   const route = h.routes.get('/plugins/dsh-learning/events')
