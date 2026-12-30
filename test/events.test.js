@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { join, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
 import { apply } from '../lib/index.js'
+import { normalizeCwd } from '../lib/workspace.js'
 
 function host() {
   const routes = new Map()
@@ -116,4 +119,27 @@ test('events route rejects non-GET and releases clients, route and listener on u
   assert.equal(h.listeners.has('tools/result'), false)
   h.emit('tools/result', { name: 'learn_check', arguments: {}, agent: { id: 'session-1' } }, {})
   assert.equal(second.res.writes, 1)
+})
+
+test('events add normalized cwd when the session has one and keep old frames otherwise', () => {
+  const h = host()
+  const route = h.routes.get('/plugins/dsh-learning/events')
+  const { res } = openStream(route)
+  const cwd = join(tmpdir(), 'Dsh-Cwd', 'Project')
+  h.emit('tools/result', { name: 'learn_save', agent: { id: 'session-1', session: { header: { cwd } } } }, {})
+  h.emit('tools/result', { name: 'learn_check', agent: { id: 'session-1', session: { header: { cwd } } } }, {})
+  h.emit('tools/result', { name: 'learn_check', agent: { id: 'session-2' } }, {})
+  h.emit('tools/result', { name: 'learn_check', agent: { id: 'session-3', session: { header: { cwd: 123 } } } }, {})
+  h.emit('tools/result', { name: 'learn_check', agent: { id: 'session-4', session: { header: { cwd: '' } } } }, {})
+  const events = res.body.split('\n\n').filter(Boolean).map(frame => JSON.parse(frame.slice('data: '.length)))
+  assert.deepEqual(events[0], { sessionId: 'session-1', tool: 'learn_save', cwd: normalizeCwd(cwd) })
+  assert.deepEqual(events[1], { sessionId: 'session-1', tool: 'learn_check', cwd: normalizeCwd(cwd) })
+  assert.deepEqual(events[2], { sessionId: 'session-2', tool: 'learn_check' })
+  assert.deepEqual(events[3], { sessionId: 'session-3', tool: 'learn_check' })
+  assert.deepEqual(events[4], { sessionId: 'session-4', tool: 'learn_check' })
+  if (process.platform === 'win32') {
+    assert.equal(normalizeCwd(cwd), resolve(cwd).toLowerCase(), 'на Windows путь приводится к нижнему регистру')
+  }
+  assert.equal(normalizeCwd(cwd + sep), normalizeCwd(cwd))
+  h.dispose()
 })

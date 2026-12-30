@@ -146,3 +146,62 @@ test('client plugin owns one live channel and closes it with EventSource and tim
   assert.equal(sources[0].closed, true)
   assert.equal(timers.size, 0)
 })
+
+test('live channel filters workspace subscribers by normalized cwd and keeps session subscriptions', async () => {
+  const client = await loadClient()
+  const timers = fakeTimers()
+  const { sources, EventSource } = fakeEventSource()
+  const live = client.createLiveUpdates({ EventSource, ...timers, debounceMs: 250 })
+  const source = sources[0]
+  const project = []
+  const other = []
+  const session = []
+  live.subscribeWorkspace('/Work/Project', update => project.push(update))
+  live.subscribeWorkspace('/work/other', update => other.push(update))
+  live.subscribeSession('session-1', update => session.push(update))
+
+  source.message(JSON.stringify({ sessionId: 'session-1', tool: 'learn_check', cwd: '/Work/Project/' }))
+  assert.equal(timers.size, 1)
+  timers.fire()
+  assert.equal(project.length, 1)
+  assert.equal(other.length, 0)
+  assert.equal(session.length, 1)
+  assert.deepEqual(project[0].events.map(event => event.sessionId), ['session-1'])
+
+  source.message(JSON.stringify({ sessionId: 'session-2', tool: 'learn_save', cwd: '/work/project' }))
+  timers.fire()
+  assert.equal(project.length, 2)
+  assert.equal(other.length, 0)
+  assert.equal(session.length, 1, 'чужая сессия не уведомляет подписчика session-1')
+
+  source.message(JSON.stringify({ sessionId: 'session-3', tool: 'learn_problem', cwd: '/work/other' }))
+  timers.fire()
+  assert.equal(project.length, 2)
+  assert.equal(other.length, 1)
+  assert.deepEqual(other[0].events.map(event => event.sessionId), ['session-3'])
+
+  source.message(JSON.stringify({ sessionId: 'session-4', tool: 'learn_problem' }))
+  timers.fire()
+  assert.equal(project.length, 2, 'событие без cwd не попадает в подписку по папке')
+  assert.equal(other.length, 1)
+  assert.equal(session.length, 1)
+
+  live.refresh()
+  timers.fire()
+  assert.equal(project.length, 3)
+  assert.equal(other.length, 2)
+  assert.equal(session.length, 2)
+  assert.deepEqual(project[2], { manualRefresh: true, events: [] })
+
+  const empty = []
+  live.subscribeWorkspace('', update => empty.push(update))
+  source.message(JSON.stringify({ sessionId: 'session-5', tool: 'learn_check', cwd: '/x' }))
+  timers.fire()
+  assert.equal(empty.length, 0, 'пустой cwd не совпадает с событиями')
+  const windows = []
+  live.subscribeWorkspace('C:\\Work\\Project\\', update => windows.push(update))
+  source.message(JSON.stringify({ sessionId: 'session-6', tool: 'learn_check', cwd: 'c:/work/project' }))
+  timers.fire()
+  assert.equal(windows.length, 1, 'прямые и обратные слеши и регистр не мешают подписке')
+  live.close()
+})
