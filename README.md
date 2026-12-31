@@ -11,6 +11,7 @@
 
   <p>
     <a href="https://github.com/M4rester/dsh-learning/releases/latest"><img alt="GitHub release" src="https://img.shields.io/github/v/release/M4rester/dsh-learning?label=release&color=4d6bfe"></a>
+    <a href="https://github.com/M4rester/dsh-learning/actions/workflows/test.yml"><img alt="Тесты" src="https://github.com/M4rester/dsh-learning/actions/workflows/test.yml/badge.svg"></a>
     <a href="LICENSE"><img alt="Лицензия MIT" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
     <img alt="Поддерживается DeepSeek Harness 0.4.0-rc.1+" src="https://img.shields.io/badge/DSH-0.4.0--rc.1%2B-4d6bfe">
   </p>
