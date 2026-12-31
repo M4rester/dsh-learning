@@ -59,6 +59,8 @@ const exists = async (path) => {
   }
 }
 
+const transientSnapshotEntry = (name) => /\.tmp$/i.test(name) || /^\.lesson\.json\.migrating-/i.test(name)
+
 async function walk(root, prefix = '') {
   const out = {}
   let entries
@@ -69,6 +71,9 @@ async function walk(root, prefix = '') {
     throw error
   }
   for (const entry of entries) {
+    // writeAtomic и захват корня создают короткоживущие файлы; на Windows запись каталога
+    // может ещё несколько миллисекунд отдавать их после rename/unlink.
+    if (transientSnapshotEntry(entry.name)) continue
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name
     if (entry.isDirectory()) Object.assign(out, await walk(root, rel))
     else out[rel] = await sha256(join(root, rel))
@@ -116,6 +121,14 @@ async function newTemp(t) {
   t.after(() => removeTemp(dir))
   return dir
 }
+
+test('file snapshot ignores transient atomic-write artifacts', async t => {
+  const dir = await newTemp(t)
+  await writeFile(join(dir, 'index.json'), '{}')
+  await writeFile(join(dir, 'index.json.tmp'), 'temporary write')
+  await writeFile(join(dir, '.lesson.json.migrating-test'), 'temporary capture')
+  assert.deepEqual(Object.keys(await walk(dir)), ['index.json'])
+})
 
 test('legacy 0.3.0 copy migrates into lessons with backup, manifest and untouched journals', async t => {
   const dir = await newTemp(t)
