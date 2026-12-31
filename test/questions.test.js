@@ -468,3 +468,25 @@ test('learn_graph and learn_grade survive malformed practice rows', async t => {
   assert.equal(parsedGrade.saved, true)
   assert.equal(parsedGrade.review.p1.streak, 2)
 })
+
+test('learn_problem accepts only integer confidence from 0 to 100 with an optional percent sign', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-confidence-strict-'))
+  t.after(() => removeTemp(cwd))
+  let input = '75%'
+  const h = harness(cwd, questions => questions.map(q => {
+    if (q.id === 'learn:answer') return { id: q.id, selected: [], custom: 'Решение' }
+    if (q.id === 'learn:confidence') return { id: q.id, selected: [], custom: input }
+    throw new Error('Неожиданный вопрос: ' + q.id)
+  }))
+  const cases = [
+    ['0', 0], ['100', 100], ['75', 75], ['75%', 75], [' 50 % ', 50],
+    ['0.9', null], ['7 из 10', null], ['на 70-80', null], ['-5', null], ['101', null], ['abc', null], ['', null],
+  ]
+  for (const [raw, expected] of cases) {
+    input = raw
+    const result = await h.call('learn_problem', { problem: 'Задача' })
+    assert.equal(result.view.items[0].confidence, expected, `уверенность ${JSON.stringify(raw)}`)
+  }
+  assert.deepEqual((await readLines(join(cwd, 'learning'), 'attempts.jsonl')).map(row => row.confidence),
+    cases.map(([, expected]) => expected))
+})

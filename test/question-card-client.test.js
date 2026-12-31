@@ -122,11 +122,11 @@ test('learning answer batch carries choice or custom, confidence only when set a
   draft['learn:confidence:1'] = -5
   assert.deepEqual(client.buildLearningAnswer(batch, draft).answers, [
     { id: 'learn:answer:0', selected: [], custom: 'Свободный ответ' },
-    { id: 'learn:confidence:0', selected: [], custom: '100' },
+    { id: 'learn:confidence:0', selected: [] },
     { id: 'learn:answer:1', selected: ['Неверный'] },
-    { id: 'learn:confidence:1', selected: [], custom: '0' },
+    { id: 'learn:confidence:1', selected: [] },
     { id: 'learn:thoughts', selected: [], custom: 'Мои мысли' },
-  ])
+  ], 'out-of-range confidence is invalid, not clamped')
   draft['learn:answer:1'] = { selected: 'Не знаю', custom: '' }
   assert.deepEqual(client.buildLearningAnswer(batch, draft).answers[2], {
     id: 'learn:answer:1', selected: ['Не знаю'],
@@ -143,6 +143,20 @@ test('learning answer batch carries choice or custom, confidence only when set a
     { id: 'learn:confidence:1', selected: [] },
     { id: 'learn:thoughts', selected: [], custom: 'Мои мысли' },
   ], 'empty and non-numeric confidence are not values')
+
+  const confidenceAnswer = (input, index = 0) => {
+    const probe = client.initialLearningDraft(batch)
+    probe['learn:answer:0'] = { selected: 'Правильный', custom: '' }
+    probe['learn:answer:1'] = { selected: 'Неверный', custom: '' }
+    probe[`learn:confidence:${index}`] = input
+    return client.buildLearningAnswer(batch, probe).answers.find(answer => answer.id === `learn:confidence:${index}`)
+  }
+  for (const value of [150, -5, 0.9, 50.5, '0.9', '7 из 10', 'на 70-80', '-5', '101', '75%%', 'abc', '']) {
+    assert.deepEqual(confidenceAnswer(value), { id: 'learn:confidence:0', selected: [] }, `недопустимая уверенность: ${String(value)}`)
+  }
+  for (const [value, expected] of [[0, '0'], [100, '100'], [75, '75'], ['0', '0'], ['100%', '100'], ['75%', '75'], [' 75 % ', '75']]) {
+    assert.equal(confidenceAnswer(value).custom, expected, `допустимая уверенность: ${JSON.stringify(value)}`)
+  }
 })
 
 test('open learning questions use one big answer field, confidence and Не знаю', async () => {
@@ -220,7 +234,8 @@ test('learning draft rounds-trips by stable key, ignores another composition and
   assert.equal(client.saveLearningDraft('question:session-2:call-2', open, openDraft, storage), true)
   assert.deepEqual(client.readLearningDraft('question:session-2:call-2', open, storage), openDraft)
   assert.equal(client.saveLearningDraft('question:session-2:call-3', open, { ...openDraft, 'learn:confidence': 150 }, storage), true)
-  assert.equal(client.readLearningDraft('question:session-2:call-3', open, storage)['learn:confidence'], 100)
+  assert.equal(client.readLearningDraft('question:session-2:call-3', open, storage)['learn:confidence'], null,
+    'an out-of-range saved confidence is discarded instead of clamped')
   assert.equal(client.saveLearningDraft('question:session-2:call-4', open, { ...openDraft, 'learn:confidence': 50 }, storage), true)
   assert.deepEqual(client.readLearningDraft('question:session-2:call-4', open, storage), {
     'learn:answer': 'Мой прогноз', 'learn:confidence': 50,
