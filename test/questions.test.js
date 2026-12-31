@@ -316,6 +316,59 @@ test('learn_check with an untouched confidence keeps verdicts and never adds a g
   assert.equal(right.view.items[0].confidence, null)
 })
 
+test('learn_check treats a skipped answer as no error and changes no progress', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-check-skip-'))
+  t.after(() => removeTemp(cwd))
+  const dir = join(cwd, 'learning')
+  await saveLesson(dir, {
+    schemaVersion: 2, id: 'lesson-check-skip', topic: 'Дроби', goal: 'Складывать дроби', probes: [], approved: true,
+    nodes: [{
+      id: 'n1', title: 'Общий знаменатель', needs: [], done: false, predicted: true, debt: 2,
+      needGoal: true, needsReexplain: false, asked: [], pending: null,
+    }],
+  })
+  let mode = 'missing'
+  const h = harness(cwd, questions => {
+    if (mode === 'missing') {
+      return questions.filter(q => q.id !== 'learn:answer').map(q => ({ id: q.id, selected: [] }))
+    }
+    if (mode === 'empty') return questions.map(q => ({ id: q.id, selected: [] }))
+    return questions.map(q => {
+      if (q.id === 'learn:answer') return { id: q.id, selected: ['Привести к общему знаменателю'] }
+      if (q.id === 'learn:confidence') return { id: q.id, selected: [], custom: '80' }
+      if (q.id === 'learn:thoughts') return { id: q.id, selected: [], custom: 'Так надо' }
+      throw new Error('Неожиданный вопрос: ' + q.id)
+    })
+  })
+  const check = {
+    node: 'n1', question: 'Что сначала?', correct: 'Привести к общему знаменателю',
+    wrong: ['Сложить знаменатели', 'Перемножить числители'], explanation: 'Нужны одинаковые части.', goal_check: false,
+  }
+  const before = await loadLesson(dir)
+
+  const missing = await h.call('learn_check', check)
+  const parsedMissing = JSON.parse(missing.text)
+  assert.equal(parsedMissing.skipped, true)
+  assert.equal(parsedMissing.result, 'пропущено')
+  assert.match(parsedMissing.next, /новый вопрос/)
+  assert.equal(missing.view.status, 'Вопрос пропущен')
+  assert.deepEqual((await loadLesson(dir)).nodes[0], before.nodes[0], 'a missing answer changes no node state')
+
+  mode = 'empty'
+  const empty = await h.call('learn_check', check)
+  assert.equal(JSON.parse(empty.text).skipped, true)
+  assert.deepEqual((await loadLesson(dir)).nodes[0], before.nodes[0], 'an empty selection changes no node state')
+
+  mode = 'answer'
+  const right = await h.call('learn_check', check)
+  const parsedRight = JSON.parse(right.text)
+  assert.equal(parsedRight.result, 'верно')
+  const after = await loadLesson(dir)
+  assert.equal(after.nodes[0].done, false)
+  assert.equal(after.nodes[0].debt, 1, 'normal progress works after skipped attempts')
+  assert.equal(after.nodes[0].asked.length, 1)
+})
+
 test('learn_check custom answer with untouched confidence stores null through learn_assess', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-check-free-null-'))
   t.after(() => removeTemp(cwd))
