@@ -215,9 +215,11 @@ test('reminder title and prompt carry the marker, workspace key and Russian inst
   assert.notEqual(reminderWorkspaceKey('E:/a'), reminderWorkspaceKey('E:/b'))
   if (process.platform === 'win32') {
     assert.equal(reminderWorkspaceKey('E:/Work/A/'), reminderWorkspaceKey('e:\\work\\a'))
+    assert.equal(isOwnReminder(ownTask('E:/Work/A'), 'e:\\work\\a'), true,
+      'a Windows path matches case-insensitively only on Windows')
   }
   const entry = ownTask('E:/Work/A')
-  assert.equal(isOwnReminder(entry, 'e:\\work\\a'), true)
+  assert.equal(isOwnReminder(entry, 'E:/Work/A'), true)
   assert.equal(isOwnReminder(entry, 'E:/Work/B'), false, 'чужая папка не совпадает по ключу')
   assert.equal(isOwnReminder({ ...entry, prompt: 'просто напоминание' }, 'E:/Work/A'), false)
   assert.equal(isOwnReminder({
