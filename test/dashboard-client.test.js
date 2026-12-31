@@ -1104,3 +1104,88 @@ test('progress point captions, line segments and empty reasons stay honest', asy
   assert.equal(unscheduledOnly.counts.unscheduled, 1)
   assert.equal(unscheduledOnly.scheduledTotal, 0)
 })
+
+test('next action navigation matches the tab and button for each overview state', async () => {
+  const client = await loadClient()
+  const lesson = {
+    id: 'a', approved: true, saved: false,
+    nodes: [{ id: 'n1', title: 'Шаг', done: false, predicted: true }],
+  }
+  const summary = { scope: 'lesson', reviewCount: 0, nodesDone: 0, nodesTotal: 1, attempts: 0, errors: 0 }
+  const allSummary = { scope: 'all', reviewCount: 0, nodesDone: 0, nodesTotal: 0, attempts: 0, errors: 0 }
+  const lessonList = [{ id: 'a', topic: 'Тема A' }, { id: 'b', topic: 'Тема B' }]
+  const base = { lessons: lessonList, lesson, propositions: [], summary }
+  const allScope = { lessons: lessonList, lesson: null, propositions: [], summary: allSummary }
+  const cases = [
+    ['нет урока', { lesson: null, lessons: [], propositions: [], summary: allSummary },
+      { tab: 'learning', button: 'К разделу «Обучение»', label: /Начните урок/ }],
+    ['план не согласован', { ...base, lesson: { ...lesson, approved: false } },
+      { tab: 'learning', button: 'К разделу «Обучение»', label: /не согласован/ }],
+    ['есть повторения', {
+      ...base, propositions: [{ id: 'p1', text: 'Идея', status: 'review', lessonIds: ['a'] }],
+      summary: { ...summary, reviewCount: 1 },
+    }, { tab: 'review', button: 'К повторению', label: /Повторить 1 идею/ }],
+    ['все уроки, есть повторения', {
+      ...allScope, propositions: [{ id: 'p1', text: 'Идея', status: 'review', lessonIds: ['a'] }],
+      summary: { ...allSummary, reviewCount: 1 },
+    }, { tab: 'review', button: 'К повторению', label: /Повторить 1 идею по всем урокам/ }],
+    ['все уроки, повторений нет', allScope,
+      { tab: 'review', button: 'Потренироваться', label: /Всё повторено по всем урокам/, practice: true, allLessons: true }],
+    ['следующий шаг', base,
+      { tab: 'learning', button: 'К уроку', label: /Следующий шаг урока: «Шаг»/ }],
+    ['шаги пройдены, не сохранено', {
+      ...base, lesson: { ...lesson, nodes: [{ id: 'n1', title: 'Шаг', done: true }] },
+    }, { tab: 'learning', button: 'К уроку', label: /Все шаги пройдены/ }],
+    ['сохранено, практика', {
+      ...base, lesson: { ...lesson, saved: true, nodes: [{ id: 'n1', title: 'Шаг', done: true }] },
+    }, { tab: 'review', button: 'Потренироваться', label: /Всё повторено/, practice: true }],
+    ['план одобрен без шагов', { ...base, lesson: { ...lesson, nodes: [] } },
+      { tab: 'learning', button: 'К уроку', label: /Все шаги пройдены/ }],
+  ]
+  for (const [name, data, expected] of cases) {
+    const action = client.nextDashboardAction(data)
+    assert.equal(action.tab, expected.tab, `${name}: вкладка`)
+    assert.equal(action.button, expected.button, `${name}: кнопка`)
+    assert.match(action.label, expected.label, `${name}: текст действия`)
+    assert.equal(Boolean(action.practice), Boolean(expected.practice), `${name}: практика`)
+    if (expected.allLessons) assert.equal(action.allLessons, true, `${name}: охват всех уроков`)
+    if (action.practice) assert.equal(action.tab, 'review', `${name}: практика ведёт в «Повторение»`)
+    assert.ok(client.DASHBOARD_TABS.some(tab => tab.id === action.tab), `${name}: вкладка существует`)
+  }
+})
+
+test('dashboard selection update reloads only when lesson or period really changes', async () => {
+  const client = await loadClient()
+  const state = { lessonId: 'a', period: '30' }
+  assert.deepEqual(client.dashboardSelectionUpdate(state, { lessonId: 'a' }), {
+    changed: false, lessonId: 'a', period: '30',
+  }, 'тот же урок не должен оставлять экран в «Загрузка…»')
+  assert.deepEqual(client.dashboardSelectionUpdate(state, { period: '30' }), {
+    changed: false, lessonId: 'a', period: '30',
+  }, 'тот же период не должен оставлять экран в «Загрузка…»')
+  assert.deepEqual(client.dashboardSelectionUpdate(state, { period: '7' }), {
+    changed: true, lessonId: 'a', period: '7',
+  })
+  assert.deepEqual(client.dashboardSelectionUpdate(state, { lessonId: 'all' }), {
+    changed: true, lessonId: 'all', period: '30',
+  })
+  assert.deepEqual(client.dashboardSelectionUpdate(state, { lessonId: '' }), {
+    changed: true, lessonId: '', period: '30',
+  })
+  assert.deepEqual(client.dashboardSelectionUpdate(state, { period: '365' }), {
+    changed: false, lessonId: 'a', period: '30',
+  }, 'недопустимый период нормализуется к значению по умолчанию')
+  assert.deepEqual(client.dashboardSelectionUpdate({ lessonId: '', period: '7' }, { lessonId: null }), {
+    changed: false, lessonId: '', period: '7',
+  })
+  assert.deepEqual(client.dashboardSelectionUpdate({}, {}), { changed: false, lessonId: '', period: '30' })
+  assert.deepEqual(client.dashboardSelectionUpdate(null, null), { changed: false, lessonId: '', period: '30' })
+  assert.deepEqual(client.dashboardSelectionUpdate(
+    { lessonId: 'a', period: '7' }, { lessonId: 'b', period: '90' }), {
+    changed: true, lessonId: 'b', period: '90',
+  })
+  for (const tab of client.DASHBOARD_TABS) {
+    assert.equal(client.normalizeDashboardTab(tab.id), tab.id)
+    assert.equal(client.normalizeDashboardTab(`unknown-${tab.id}`), 'learning')
+  }
+})
