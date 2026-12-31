@@ -122,12 +122,55 @@ async function newTemp(t) {
   return dir
 }
 
+/** Полный обход без фильтра: нужен, чтобы доказать отсутствие временных файлов после миграции. */
+async function retainedTransientArtifacts(root, prefix = '') {
+  const found = []
+  const entries = await readdir(join(root, prefix), { withFileTypes: true })
+  for (const entry of entries) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    if (transientSnapshotEntry(entry.name)) found.push(rel)
+    if (entry.isDirectory()) found.push(...await retainedTransientArtifacts(root, rel))
+  }
+  return found.sort()
+}
+
 test('file snapshot ignores transient atomic-write artifacts', async t => {
   const dir = await newTemp(t)
   await writeFile(join(dir, 'index.json'), '{}')
   await writeFile(join(dir, 'index.json.tmp'), 'temporary write')
   await writeFile(join(dir, '.lesson.json.migrating-test'), 'temporary capture')
   assert.deepEqual(Object.keys(await walk(dir)), ['index.json'])
+})
+
+test('transient artifact scanner finds leftovers that walk ignores', async t => {
+  const dir = await newTemp(t)
+  await mkdir(join(dir, 'nested'))
+  await writeFile(join(dir, 'lesson.json.tmp'), '{}')
+  await writeFile(join(dir, '.lesson.json.migrating-probe'), '{}')
+  await writeFile(join(dir, 'nested', 'index.json.tmp'), '{}')
+  assert.deepEqual(await retainedTransientArtifacts(dir), [
+    '.lesson.json.migrating-probe', 'lesson.json.tmp', 'nested/index.json.tmp',
+  ])
+  assert.deepEqual(await walk(dir), {}, 'the snapshot filter itself does not expose these files')
+})
+
+test('successful migration leaves no transient temp or captured-root files', async t => {
+  const dir = await newTemp(t)
+  await writeFixture(dir)
+  const result = await migrateLegacy(dir, { now: new Date('2026-12-30T12:00:00.000Z') })
+  assert.equal(result.status, 'migrated')
+  assert.deepEqual(await retainedTransientArtifacts(dir), [])
+})
+
+test('migration recovered after failure leaves no transient temp or captured-root files', async t => {
+  const dir = await newTemp(t)
+  await writeFixture(dir)
+  await assert.rejects(migrateLegacy(dir, {
+    hooks: { afterRename: () => { throw new Error('injected:afterRename') } },
+  }), /injected:afterRename/)
+  const completed = await migrateLegacy(dir)
+  assert.equal(completed.status, 'completed')
+  assert.deepEqual(await retainedTransientArtifacts(dir), [])
 })
 
 test('legacy 0.3.0 copy migrates into lessons with backup, manifest and untouched journals', async t => {
