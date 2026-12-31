@@ -1,6 +1,6 @@
 {
   "name": "dsh-learning",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Персональный репетитор для DeepSeek Harness: диагностика, план, объяснение по шагам, практика, повторения и граф знаний.",
   "type": "module",
   "license": "MIT",

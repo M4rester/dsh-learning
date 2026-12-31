@@ -38,7 +38,7 @@
 **dsh-learning** adds a **Learning** preset and a separate **Learning** page to DeepSeek Harness. The model does not hand out a ready answer: it first finds the edge of your understanding, agrees on a plan of small ideas, explains them step by step, and checks each idea through practice. Confirmed ideas are saved in your workspace's knowledge graph.
 
 > [!NOTE]
-> **Version 0.4.0** is tested on DeepSeek Harness **0.4.0-rc.1** in the Web profile and in DeepSeek Harness Desktop (Electron/Chromium). The plugin is distributed through GitHub Releases and source code; it is not published on npm yet. **The plugin UI is currently Russian-only** — English localization is planned for a future release.
+> **Version 0.4.1** is a bug-fix release. The core 0.4.0 features are tested on DeepSeek Harness **0.4.0-rc.1** in the Web profile and DeepSeek Harness Desktop (Electron/Chromium); 0.4.1 has **227/227** automated tests, and CI passes on Ubuntu and Windows with Node 22. The plugin is distributed through GitHub Releases and source code; it is not published on npm yet. **The plugin UI is currently Russian-only** — English localization is planned for a future release.
 
 <div align="center">
   <img src="docs/screenshots/learning.png" alt="Learning page: lesson overview, next action, plan progress, tabs and a review reminder" width="100%">
@@ -61,6 +61,19 @@
 - **Multiple lessons in one workspace.** `learn_lessons` lists lessons and selects the current one for the session; `learn_start` creates a new lesson without deleting older ones. Data from 0.3.0 can be read without changes and is migrated lazily on the first write, with a mandatory backup.
 - **Dictation in card fields.** Recording happens in the browser, and the speech provider selected in DSH performs recognition through the built-in `ctx.speechToText`. The plugin has no speech engine of its own, does not store audio, does not write the transcript to `learning/` or logs, and never submits an answer automatically. Inserted text stays ordinary field content and can end up in the browser's answer draft.
 - **Your data stays with you.** Lessons, the graph, journals and settings live in the `learning/` folder of your workspace. The plugin has no servers or telemetry of its own.
+
+### What's in 0.4.0
+
+```mermaid
+flowchart LR
+    A["Foundation<br/>multiple lessons,<br/>locks"] --> B["Migration<br/>0.3.0 → 0.4.0"]
+    B --> C["Tools<br/>and analytics"]
+    C --> D["Learning page<br/>review, mistakes,<br/>history, graph"]
+    D --> E["Reminders"]
+    E --> F["Progress charts<br/>and dictation"]
+```
+
+0.4.1 is a bug-fix release on top of this foundation: no new features, dependencies or data format changes.
 
 <a id="screenshots"></a>
 
@@ -95,15 +108,15 @@
 
 **Requirements:** DeepSeek Harness **0.4.0-rc.1** (tested; the manifest accepts `^0.4.0-rc.1`). CLI installation needs Node.js and pnpm, for example `npm install -g pnpm`. Desktop only needs the app itself.
 
-The plugin is not published on npm. Use the ready-made tarball from [GitHub Releases](https://github.com/M4rester/dsh-learning/releases/latest) or the source at tag `v0.4.0`.
+The plugin is not published on npm. Use the ready-made tarball from [GitHub Releases](https://github.com/M4rester/dsh-learning/releases/latest) or the source at tag `v0.4.1`.
 
 ### Option 1. Release tarball (CLI, `web` profile)
 
-1. Download `dsh-learning-0.4.0.tgz` from the release page into a permanent folder.
+1. Download `dsh-learning-0.4.1.tgz` from the release page into a permanent folder.
 2. Install the package and start Harness (use an absolute path; the examples are for PowerShell):
 
 ```powershell
-npx @deepseek-ai/dsh@0.4.0-rc.1 plugin --profile web add "C:\Downloads\dsh-learning-0.4.0.tgz"
+npx @deepseek-ai/dsh@0.4.0-rc.1 plugin --profile web add "C:\Downloads\dsh-learning-0.4.1.tgz"
 npx @deepseek-ai/dsh@0.4.0-rc.1 web
 ```
 
@@ -112,7 +125,7 @@ If DeepSeek Harness is already installed, replace `npx @deepseek-ai/dsh@0.4.0-rc
 ### Option 2. Source checkout (CLI, `web` profile)
 
 ```powershell
-git clone --branch v0.4.0 --depth 1 https://github.com/M4rester/dsh-learning.git
+git clone --branch v0.4.1 --depth 1 https://github.com/M4rester/dsh-learning.git
 npx @deepseek-ai/dsh@0.4.0-rc.1 plugin --profile web add "C:\absolute\path\to\dsh-learning"
 npx @deepseek-ai/dsh@0.4.0-rc.1 web
 ```
@@ -121,7 +134,7 @@ Keep the folder where it should live permanently: when installed from a local fo
 
 ### Option 3. DeepSeek Harness Desktop
 
-1. Download the repository at tag `v0.4.0` (or unpack the archive) into a permanent folder.
+1. Download the repository at tag `v0.4.1` (or unpack the archive) into a permanent folder.
 2. Open **Plugins → Add plugin** and point it to the absolute path of the `dsh-learning` folder.
 3. Enable the `dsh-learning` bundle. If it does not appear or does not activate, restart the app.
 4. Create a new session, pick a workspace and select the **Learning** preset.
@@ -153,6 +166,22 @@ Paths and commands in the examples are for Windows/PowerShell; on other systems 
 
 The Learning page has six tabs: **Overview** (current step and progress), **Review** (due dates by the browser's local day), **Knowledge graph** (diagram and list), **Progress** (four charts), **Mistakes** (failed practice and plan gaps) and **History** (practice and unfinished attempts).
 
+### Practice from the page in one click
+
+```mermaid
+sequenceDiagram
+    actor U as Learner
+    participant P as Learning page
+    participant S as DSH session
+    U->>P: Practice / Retry
+    P->>S: practice request
+    alt request sent
+        S-->>U: task in chat
+    else sending unavailable
+        P-->>U: prepared text, copy and open-session buttons
+    end
+```
+
 <a id="data"></a>
 
 ## 🔐 Data and privacy
@@ -177,12 +206,26 @@ learning/
 - **Dictation.** Audio goes to the DSH speech provider chosen by the user; if that provider is cloud-based, the UI warns about it. The plugin does not write audio or transcripts to `learning/` and does not log them. Inserted text remains ordinary answer content: like manual input, it can be saved in the browser's draft (`localStorage`, key `dsh-learning:draft:*`).
 - **File protection.** A guard prevents the model's file tools from modifying `learning/` through `write`, `edit`, `apply_patch` and mutating `str_replace_editor` commands. This is protection against accidental changes, **not an OS sandbox**: shell, external processes, `run_code`, MCP and third-party tools can bypass it. Keep backups or use version control for important material.
 
+### How your data is protected
+
+Structured files (`lesson.json`, indexes) are written through a temporary file and an atomic replace:
+
+```mermaid
+flowchart TD
+    A["Data change"] --> B["In-process queue"]
+    B --> C["Cross-process<br/>file lock"]
+    C --> D["Write to a temporary file"]
+    D --> E["Atomic replace"]
+```
+
+`.jsonl` logs are appended line by line; the file is not replaced.
+
 <a id="upgrade"></a>
 
 ## 🔄 Upgrading from 0.3.0
 
 1. Back up the workspace's `learning/` folder. Migration also creates its own copy in `learning/backups/`, but an independent backup is safer.
-2. Update the plugin to `0.4.0` (the release tarball, tag `v0.4.0`, or a source folder) and **restart Harness**.
+2. Update the plugin to `0.4.1` (the release tarball, tag `v0.4.1`, or a source folder) and **restart Harness**.
 3. Open a session in the workspace. Old data can be read before migration.
 4. The first mutating action (`learn_start`, answers, practice, `learn_lessons(select)`, writing reminder settings) starts the lazy migration with a backup. On failure the source files stay in place, and a retry is safe.
 5. Check your lessons with `learn_lessons` and on the Learning page.
@@ -226,7 +269,21 @@ The plugin needs no build step and adds no runtime dependencies. Tests need Node
 npm test
 ```
 
-There are currently **217 tests**: storage and locking, migration, `learn_*` tools, analytics, the Dashboard API, SSE, client-side page functions, the graph, reminders, question cards, the guard and dictation. In scenario tests, SDK registration and user answers are stubbed while file storage is real. Before publishing, inspect the package contents with `npm pack --dry-run`.
+There are currently **227 tests**: storage and locking, migration, `learn_*` tools, analytics, the Dashboard API, SSE, client-side page functions, the graph, reminders, question cards, the guard and dictation. In scenario tests, SDK registration and user answers are stubbed while file storage is real. The same checks run in CI on Ubuntu and Windows with Node 22. Before publishing, inspect the package contents with `npm pack --dry-run`.
+
+### Test growth
+
+The chart shows test growth during 0.4.0 development; 0.4.1 added regression checks for its fixes.
+
+```mermaid
+xychart-beta
+    title "Tests during 0.4.0 development"
+    x-axis ["T01", "T03", "T04", "T05", "T06", "T09", "T07", "T08", "T12", "Release"]
+    y-axis "Tests" 0 --> 240
+    bar [59, 112, 117, 132, 140, 146, 151, 156, 179, 217]
+```
+
+T01–T12 are checkpoints of the 0.4.0 work.
 
 Contribution rules, testing requirements and data-safety rules are in [CONTRIBUTING.md](CONTRIBUTING.md) (in Russian).
 
