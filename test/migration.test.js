@@ -339,6 +339,29 @@ test('a filesystem permission error is translated into a Russian migration error
   assert.equal(await exists(join(dir, 'lessons')), false)
 })
 
+test('a failure after rename is translated even when the path is Cyrillic and a retry completes', async t => {
+  const dir = await newTemp(t)
+  await writeFixture(dir)
+  const error = Object.assign(
+    new Error("EBUSY: resource busy or locked, unlink 'C:\\Учёба\\learning\\lesson.json'"),
+    { code: 'EBUSY' },
+  )
+  let failure
+  await assert.rejects(migrateLegacy(dir, {
+    hooks: { afterRename: () => { throw error } },
+  }), caught => {
+    failure = caught
+    return caught.message.includes('код EBUSY')
+  })
+  assert.match(failure.message, /Состояние могло измениться/)
+  assert.match(failure.message, /повторите запуск/)
+  assert.doesNotMatch(failure.message, /Ничего не изменено/)
+  assert.equal(await exists(join(dir, 'lessons', 'index.json')), true)
+  const retry = await migrateLegacy(dir)
+  assert.equal(retry.status, 'completed')
+  assert.equal(await exists(join(dir, 'lesson.json')), false)
+})
+
 test('a backup that fails verification after copying prevents the root from being removed', async t => {
   const dir = await newTemp(t)
   await writeFixture(dir)

@@ -559,7 +559,7 @@ test('next dashboard action handles the all-lessons scope', async () => {
   const client = await loadClient()
   const base = {
     lesson: null,
-    lessons: [{ id: 'a', topic: 'A' }],
+    lessons: [{ id: 'a', topic: 'A', approved: true, saved: true, nodesDone: 1, nodesTotal: 1 }],
     propositions: [
       { id: 'p1', text: 'Идея 1', status: 'review', lessonIds: ['a'] },
       { id: 'p2', text: 'Идея 2', status: 'learned', lessonIds: ['b'] },
@@ -570,6 +570,28 @@ test('next dashboard action handles the all-lessons scope', async () => {
   assert.match(due.label, /Повторить 1 идею по всем урокам: «Идея 1»/)
   assert.equal(due.tab, 'review')
   assert.equal(due.practice, undefined)
+
+  const unapproved = client.nextDashboardAction({
+    ...base, lessons: [{ id: 'a', topic: 'A', approved: false, saved: false, nodesDone: 0, nodesTotal: 0 }],
+  })
+  assert.match(unapproved.label, /план ещё не согласован/)
+  assert.equal(unapproved.tab, 'learning')
+  assert.equal(unapproved.practice, undefined)
+
+  const inProgress = client.nextDashboardAction({
+    ...base, lessons: [{ id: 'a', topic: 'A', approved: true, saved: false, nodesDone: 1, nodesTotal: 3 }],
+  })
+  assert.match(inProgress.label, /осталось шагов: 2/)
+  assert.equal(inProgress.tab, 'learning')
+  assert.equal(inProgress.practice, undefined)
+
+  const unsaved = client.nextDashboardAction({
+    ...base, lessons: [{ id: 'a', topic: 'A', approved: true, saved: false, nodesDone: 1, nodesTotal: 1 }],
+  })
+  assert.match(unsaved.label, /объясните материал своими словами/)
+  assert.equal(unsaved.tab, 'learning')
+  assert.equal(unsaved.practice, undefined)
+
   const clean = client.nextDashboardAction(base)
   assert.match(clean.label, /Всё повторено по всем урокам/)
   assert.equal(clean.practice, true)
@@ -1113,7 +1135,10 @@ test('next action navigation matches the tab and button for each overview state'
   }
   const summary = { scope: 'lesson', reviewCount: 0, nodesDone: 0, nodesTotal: 1, attempts: 0, errors: 0 }
   const allSummary = { scope: 'all', reviewCount: 0, nodesDone: 0, nodesTotal: 0, attempts: 0, errors: 0 }
-  const lessonList = [{ id: 'a', topic: 'Тема A' }, { id: 'b', topic: 'Тема B' }]
+  const lessonList = [
+    { id: 'a', topic: 'Тема A', approved: true, saved: true, nodesDone: 1, nodesTotal: 1 },
+    { id: 'b', topic: 'Тема B', approved: true, saved: true, nodesDone: 1, nodesTotal: 1 },
+  ]
   const base = { lessons: lessonList, lesson, propositions: [], summary }
   const allScope = { lessons: lessonList, lesson: null, propositions: [], summary: allSummary }
   const cases = [
@@ -1129,6 +1154,15 @@ test('next action navigation matches the tab and button for each overview state'
       ...allScope, propositions: [{ id: 'p1', text: 'Идея', status: 'review', lessonIds: ['a'] }],
       summary: { ...allSummary, reviewCount: 1 },
     }, { tab: 'review', button: 'К повторению', label: /Повторить 1 идею по всем урокам/ }],
+    ['все уроки, план не согласован', {
+      ...allScope, lessons: [{ id: 'a', topic: 'Тема A', approved: false, saved: false, nodesDone: 0, nodesTotal: 0 }],
+    }, { tab: 'learning', button: 'К разделу «Обучение»', label: /план ещё не согласован/ }],
+    ['все уроки, остались шаги', {
+      ...allScope, lessons: [{ id: 'a', topic: 'Тема A', approved: true, saved: false, nodesDone: 1, nodesTotal: 3 }],
+    }, { tab: 'learning', button: 'К разделу «Обучение»', label: /осталось шагов: 2/ }],
+    ['все уроки, урок не сохранён', {
+      ...allScope, lessons: [{ id: 'a', topic: 'Тема A', approved: true, saved: false, nodesDone: 1, nodesTotal: 1 }],
+    }, { tab: 'learning', button: 'К разделу «Обучение»', label: /объясните материал своими словами/ }],
     ['все уроки, повторений нет', allScope,
       { tab: 'review', button: 'Потренироваться', label: /Всё повторено по всем урокам/, practice: true, allLessons: true }],
     ['следующий шаг', base,

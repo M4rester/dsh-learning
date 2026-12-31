@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { nextReview } from '../lib/store.js'
+import { buildAnalytics } from '../lib/dashboard.js'
 import {
   DEFAULT_PERIOD, PERIODS, errorsByIdea, historyRows, inPeriod, knowledgeStatus, lessonIdsForPractice,
   lessonSummary, localDayRange, normalizePeriod, periodStart, periodStats, propositionsForLesson,
@@ -28,6 +29,24 @@ test('knowledgeStatus follows D3 and treats unspecified confidence as unspecifie
   assert.equal(knowledgeStatus(history, { due: 'not-a-date' }, NOW), 'review')
   assert.equal(knowledgeStatus(history, { due: new Date(NOW.getTime() + 1).toISOString() }, NOW), 'learned')
   assert.equal(knowledgeStatus(history, { due: NOW.toISOString() }, NOW), 'review', 'срок ровно сейчас уже наступил')
+})
+
+test('buildAnalytics applies practice history in at order even when the log is out of order', () => {
+  const practice = [
+    { attempt: 'later', at: '2026-06-10T10:00:00Z', targets: ['p1'], solved: true, hints: 0, confidence: null },
+    { attempt: 'earlier', at: '2026-06-09T10:00:00Z', targets: ['p1'], solved: false, hints: 0, confidence: null },
+  ]
+  const { enriched, schedule, practiceRows } = buildAnalytics({
+    propositions: [{ id: 'p1', text: 'Идея' }],
+    practice,
+    now: new Date('2026-06-10T12:00:00Z'),
+  })
+  assert.equal(schedule.p1.last, '2026-06-10T10:00:00Z')
+  assert.equal(schedule.p1.streak, 1)
+  assert.equal(schedule.p1.due, '2026-06-11T10:00:00.000Z')
+  assert.equal(enriched[0].status, 'learned')
+  assert.equal(enriched[0].lastPractice.at, '2026-06-10T10:00:00Z')
+  assert.deepEqual(practiceRows.map(row => row.attempt), ['later', 'earlier'])
 })
 
 test('reviewGroups uses local day boundaries, sorts by due and keeps unchecked separate', () => {
