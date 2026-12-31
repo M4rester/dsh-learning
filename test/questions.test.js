@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadLesson, readLines, saveLesson } from '../lib/store.js'
@@ -376,4 +376,42 @@ test('predict, recap and problem accept an untouched confidence as null', async 
   assert.match(problem.text, /Уверенность, %: null/)
   const attempts = await readLines(dir, 'attempts.jsonl')
   assert.equal(attempts.at(-1).confidence, null)
+})
+
+test('learn_graph and learn_grade survive malformed practice rows', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-practice-malformed-'))
+  t.after(() => removeTemp(cwd))
+  const dir = join(cwd, 'learning')
+  await saveLesson(dir, {
+    schemaVersion: 2, id: 'lesson-malformed', topic: 'Дроби', goal: 'Складывать дроби', probes: [], approved: true,
+    nodes: [{ id: 'n1', title: 'Общий знаменатель', needs: [], done: true, predicted: true, debt: 0 }],
+  })
+  await writeFile(join(dir, 'propositions.jsonl'), `${JSON.stringify({ id: 'p1', text: 'Общий знаменатель' })}\n`)
+  await writeFile(join(dir, 'practice.jsonl'), [
+    'null',
+    JSON.stringify({ at: 'bad', targets: ['p1'], solved: true }),
+    JSON.stringify({ at: '2026-01-01T00:00:00Z', targets: ['p1'], solved: true, hints: 0, confidence: null, lesson: 'lesson-malformed' }),
+    '',
+  ].join('\n'))
+  await writeFile(join(dir, 'attempts.jsonl'), `${JSON.stringify({
+    attempt: 'a-existing', problem: 'Сложите дроби', hint: false, answered: true, confidence: null,
+    at: '2026-01-01T00:00:00Z', lesson: 'lesson-malformed',
+  })}\n`)
+  const h = harness(cwd, questions => questions.map(q => {
+    if (q.id === 'learn:answer') return { id: q.id, selected: [], custom: 'Привести к общему знаменателю' }
+    if (q.id === 'learn:confidence') return { id: q.id, selected: [], custom: '70' }
+    throw new Error('Неожиданный вопрос: ' + q.id)
+  }))
+
+  const graph = await h.call('learn_graph')
+  const parsedGraph = JSON.parse(graph.text)
+  assert.equal(parsedGraph.total, 1)
+  assert.equal(parsedGraph.propositions[0].review.last, '2026-01-01T00:00:00Z')
+
+  const grade = await h.call('learn_grade', {
+    attempt: 'a-existing', targets: ['p1'], cue: 'Общий знаменатель', solved: true,
+  })
+  const parsedGrade = JSON.parse(grade.text)
+  assert.equal(parsedGrade.saved, true)
+  assert.equal(parsedGrade.review.p1.streak, 2)
 })

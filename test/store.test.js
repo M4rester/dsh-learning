@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { appendFile, mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { addToGraph, appendLine, planOrder, readLines } from '../lib/store.js'
+import { addToGraph, appendLine, planOrder, readLines, reviewSchedule } from '../lib/store.js'
 import { removeTemp } from '../test-helpers/temp.js'
 
 test('план: порядок по зависимостям, циклы и неизвестные ссылки отклоняются', () => {
@@ -47,4 +47,20 @@ test('appendLine creates the first JSONL record without a leading blank line', a
   await appendLine(dir, 'attempts.jsonl', { attempt: 'a2' })
   assert.equal(await readFile(join(dir, 'attempts.jsonl'), 'utf8'), '{"attempt":"a1"}\n{"attempt":"a2"}\n')
   assert.deepEqual(await readLines(dir, 'attempts.jsonl'), [{ attempt: 'a1' }, { attempt: 'a2' }])
+})
+
+test('reviewSchedule skips non-objects and practice rows with an invalid at', () => {
+  const practice = [
+    null, 42, 'text', [],
+    { at: 'not-a-date', targets: ['p1'], solved: true },
+    { at: null, targets: ['p1'], solved: true },
+    { at: '2026-01-01T00:00:00Z', targets: ['p1'], solved: true, hints: 0, confidence: null },
+    { at: '2026-01-02T00:00:00Z', targets: 'p1', solved: true },
+    { at: '2026-01-02T00:00:00Z', targets: [17, null], solved: true },
+  ]
+  const schedule = reviewSchedule(practice)
+  assert.deepEqual(Object.keys(schedule), ['p1'])
+  assert.equal(schedule.p1.streak, 1)
+  assert.equal(schedule.p1.last, '2026-01-01T00:00:00Z')
+  assert.equal(schedule.p1.due, '2026-01-02T00:00:00.000Z')
 })
