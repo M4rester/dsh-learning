@@ -850,3 +850,257 @@ test('reminder request builder and status metadata follow the server contract', 
     { action: 'update', cwd: 'E:/A', time: '09:30:15', timeZone: 'UTC' })
   assert.equal(client.normalizeReminderTimeZoneInput('Europe/Moscow'), 'Europe/Moscow')
 })
+
+test('progress practice rows combine period, lesson scope, legacy sources and confidence null', async () => {
+  const client = await loadClient()
+  const now = new Date(2026, 11, 31, 12, 0, 0)
+  const at = (month, day, hour = 9) => new Date(2026, month, day, hour, 0, 0).toISOString()
+  const data = {
+    lessons: [{ id: 'a', topic: 'Тема A' }, { id: 'b', topic: 'Тема B' }],
+    lesson: { id: 'a' },
+    practice: [
+      { at: at(11, 31), solved: true, lessonIds: ['a'], confidence: null, targets: ['p1'] },
+      { at: at(11, 30), solved: false, lessonIds: ['b'], confidence: null, targets: ['p2'] },
+      { at: at(11, 29), solved: true, targets: ['p3'], confidence: null }, // legacy: p3 → lesson a
+      { at: at(11, 20), solved: false, targets: ['p1', 'p2'] }, // неоднозначно: только «все уроки»
+      { at: at(11, 31, 10), solved: true, lessonIds: [] }, // не привязано к уроку
+      { at: at(10, 1), solved: false, lessonIds: ['a'] }, // вне 30, внутри 90
+      { at: 'not-a-date', solved: true, lessonIds: ['a'] },
+      null,
+    ],
+    sources: [
+      { proposition: 'p1', lesson: 'a' }, { proposition: 'p2', lesson: 'b' }, { proposition: 'p3', lesson: 'a' },
+    ],
+  }
+  const ids = rows => rows.map(row => row.at)
+  const a30 = client.progressPracticeRows(data, { lessonId: 'a', period: '30', now })
+  assert.equal(a30.length, 2, 'современная запись урока и legacy через targets→sources')
+  assert.deepEqual(ids(a30).sort(), [at(11, 29), at(11, 31)].sort())
+  assert.equal(a30.some(row => row.confidence === null), true, 'confidence: null не исключает запись')
+  assert.equal(client.progressPracticeRows(data, { lessonId: 'a', period: '90', now }).length, 3)
+  assert.equal(client.progressPracticeRows(data, { lessonId: 'a', period: 'all', now }).length, 3)
+  assert.equal(client.progressPracticeRows(data, { lessonId: 'b', period: '30', now }).length, 1)
+  assert.equal(client.progressPracticeRows(data, { lessonId: 'all', period: '30', now }).length, 5,
+    'неоднозначные и непривязанные записи входят только в охват «все уроки»')
+  assert.equal(client.progressPracticeRows(data, { lessonId: 'all', period: 'all', now }).length, 6)
+  assert.equal(client.progressPracticeRows(data, { lessonId: '', period: '30', now }).length, 5,
+    'null/пустой охват — все уроки, как в аналитике T05')
+
+  const realAll = {
+    lessons: [{ id: 'all', topic: 'Настоящий all' }, { id: 'b' }],
+    lesson: { id: 'all' },
+    practice: [
+      { at: at(11, 31), solved: true, lessonIds: ['all'] },
+      { at: at(11, 31), solved: true, lessonIds: ['b'] },
+    ],
+  }
+  assert.deepEqual(client.progressPracticeRows(realAll, { lessonId: 'all', period: '30', now }).map(r => r.lessonIds[0]), ['all'],
+    'реальный урок с id all не затеняется псевдо-охватом')
+  assert.equal(client.progressScopeLessonId({ lessons: [{ id: 'a' }], lesson: null }, 'all'), null)
+  assert.equal(client.progressScopeLessonId(realAll, 'all'), 'all')
+  assert.equal(client.progressScopeLessonId({ lessons: [], lesson: { id: 'a' } }, ''), null)
+  assert.equal(client.progressScopeLessonId(data, null), null)
+  assert.equal(client.progressScopeLessonId(data, 'a'), 'a')
+  assert.equal(client.progressScopeLessonId(data, 'b'), 'b', 'явный id урока не подменяется data.lesson')
+})
+
+test('progress day series keeps only real days and never invents zero points', async () => {
+  const client = await loadClient()
+  const now = new Date(2026, 11, 31, 12, 0, 0)
+  const at = (month, day, hour = 9) => new Date(2026, month, day, hour, 0, 0).toISOString()
+  const rows = [
+    { at: at(11, 31, 9), solved: true },
+    { at: at(11, 31, 10), solved: false },
+    { at: at(11, 29, 10), solved: true },
+    { at: at(11, 20, 10), solved: true },
+    { at: at(9, 1, 10), solved: true },
+    { at: 'bad', solved: true },
+    null,
+  ]
+  const week = client.progressDaySeries(rows, { period: '7', now })
+  assert.deepEqual(week.days.map(day => day.key), ['2026-12-29', '2026-12-31'],
+    'дни без практики — разрыв, а не нулевой столбец')
+  assert.equal(week.days[1].attempts, 2)
+  assert.equal(week.days[1].successes, 1)
+  assert.equal(week.days[1].errors, 1)
+  assert.equal(week.days[1].rate, 0.5)
+  assert.equal(week.days[0].rate, 1)
+  assert.equal(week.days[1].key, client.progressDayKey(new Date(2026, 11, 31, 9).getTime()))
+  assert.equal(week.from, new Date(now.getTime() - 7 * 86400000).toISOString(),
+    'окно оси — выбранный период, даже если практика началась позже')
+  assert.equal(week.to, now.toISOString())
+
+  const month = client.progressDaySeries(rows, { period: '30', now })
+  assert.deepEqual(month.days.map(day => day.key), ['2026-12-20', '2026-12-29', '2026-12-31'])
+  const all = client.progressDaySeries(rows, { period: 'all', now })
+  assert.deepEqual(all.days.map(day => day.key), ['2026-10-01', '2026-12-20', '2026-12-29', '2026-12-31'])
+  assert.equal(Date.parse(all.from), Date.parse(at(9, 1, 10)), 'для all окно начинается с первой записи')
+  assert.match(all.days[0].label, /2026/, 'для all подпись дня содержит год')
+  assert.deepEqual(client.progressDaySeries([], { period: '30', now }), {
+    period: '30', from: null, to: now.toISOString(), days: [],
+  })
+  const bogus = client.progressDaySeries([{ at: 'bad', solved: true }, null], { period: 'all', now })
+  assert.deepEqual(bogus.days, [])
+  assert.equal(client.progressDayKey('not-a-date'), null)
+  assert.equal(client.progressDayFromKey('2026-12-31').getDate(), 31)
+  assert.equal(client.progressDayFromKey('bad'), null)
+})
+
+test('progress status distribution is current, scoped and separate from history', async () => {
+  const client = await loadClient()
+  const data = {
+    lessons: [{ id: 'a' }, { id: 'b' }],
+    lesson: { id: 'a' },
+    propositions: [
+      { id: 'p1', status: 'learned', lessonIds: ['a'] },
+      { id: 'p2', status: 'review', lessonIds: ['a'] },
+      { id: 'p3', status: 'unchecked', lessonIds: ['a', 'b'] },
+      { id: 'p4', status: 'unknown-status', lessonIds: ['a'] },
+      { id: 'p5', status: 'learned', lessonIds: ['b'] },
+    ],
+  }
+  const a = client.progressStatusSeries(data, { lessonId: 'a' })
+  assert.equal(a.total, 4)
+  assert.deepEqual(a.rows.map(row => [row.id, row.count]), [['learned', 1], ['review', 1], ['unchecked', 2]])
+  assert.equal(a.rows[0].share, 0.25)
+  assert.equal(a.rows[0].symbol, '✓')
+  assert.equal(a.rows[1].label, 'Требует повторения')
+  assert.equal(a.rows[2].kind, 'idle')
+  const all = client.progressStatusSeries(data, { lessonId: 'all' })
+  assert.equal(all.total, 5)
+  assert.deepEqual(all.rows.map(row => row.count), [2, 1, 2])
+  const empty = client.progressStatusSeries({ lessons: [{ id: 'a' }], propositions: [] }, { lessonId: 'a' })
+  assert.equal(empty.total, 0)
+  assert.equal(empty.rows.every(row => row.share === null), true, 'без идей доля — не 0, а null')
+  const realAll = client.progressStatusSeries({
+    lessons: [{ id: 'all' }],
+    propositions: [
+      { id: 'x1', status: 'learned', lessonIds: ['all'] },
+      { id: 'x2', status: 'review', lessonIds: ['b'] },
+    ],
+  }, { lessonId: 'all' })
+  assert.equal(realAll.total, 1, 'реальный урок all не становится охватом «все»')
+})
+
+test('progress review queue buckets by local days and separates unscheduled ideas', async () => {
+  const client = await loadClient()
+  const now = new Date(2026, 5, 10, 12, 0, 0)
+  const due = (month, day, hour) => new Date(2026, month, day, hour, 0, 0).toISOString()
+  const props = [
+    { id: 'p1', text: 'Просрочена', status: 'review', lessonIds: ['a'], review: { due: due(5, 9, 23) } },
+    { id: 'p2', text: 'Сегодня', status: 'review', lessonIds: ['a'], review: { due: due(5, 10, 8) } },
+    { id: 'p3', text: 'Через два дня', status: 'learned', lessonIds: ['a'], review: { due: due(5, 13, 9) } },
+    { id: 'p4', text: 'Через пять дней', status: 'learned', lessonIds: ['a'], review: { due: due(5, 16, 9) } },
+    { id: 'p5', text: 'Через двенадцать дней', status: 'learned', lessonIds: ['a'], review: { due: due(5, 23, 9) } },
+    { id: 'p6', text: 'Через сорок пять дней', status: 'learned', lessonIds: ['a'], review: { due: due(6, 26, 9) } },
+    { id: 'p7', text: 'Без срока', status: 'review', lessonIds: ['a'], review: null },
+    { id: 'p8', text: 'Не проверена', status: 'unchecked', lessonIds: ['a'], review: null },
+    { id: 'p9', text: 'Другой урок', status: 'review', lessonIds: ['b'], review: { due: due(5, 9, 9) } },
+  ]
+  const data = { lessons: [{ id: 'a' }, { id: 'b' }], lesson: { id: 'a' }, propositions: props }
+  const a = client.progressQueueSeries(data, { lessonId: 'a', now })
+  assert.equal(a.empty, false)
+  assert.equal(a.scheduledTotal, 6)
+  assert.deepEqual(a.counts, { overdue: 1, today: 1, upcoming: 4, unchecked: 1, unscheduled: 1 })
+  assert.deepEqual(a.buckets.map(bucket => [bucket.id, bucket.count]),
+    [['overdue', 1], ['today', 1], ['next3', 1], ['next7', 1], ['next30', 1], ['later', 1]])
+  assert.deepEqual(a.buckets[0].ideas.map(idea => idea.id), ['p1'])
+  assert.equal(a.buckets[0].label, 'Просрочено')
+  assert.equal(a.maxCount, 1)
+
+  const all = client.progressQueueSeries({ ...data, lesson: null }, { lessonId: 'all', now })
+  assert.equal(all.scheduledTotal, 7, 'чужой урок попадает только в охват «все»')
+  assert.equal(all.counts.overdue, 2)
+  assert.equal(all.buckets[0].ideas.length, 2)
+
+  const boundary = client.progressQueueSeries({
+    lessons: [{ id: 'a' }],
+    lesson: { id: 'a' },
+    propositions: [
+      { id: 'b1', status: 'review', lessonIds: ['a'], review: { due: new Date(2026, 5, 9, 23, 59, 59).toISOString() } },
+      { id: 'b2', status: 'review', lessonIds: ['a'], review: { due: new Date(2026, 5, 10, 0, 0, 1).toISOString() } },
+      { id: 'b3', status: 'learned', lessonIds: ['a'], review: { due: new Date(2026, 5, 11, 0, 0, 1).toISOString() } },
+    ],
+  }, { lessonId: 'a', now })
+  assert.deepEqual(boundary.buckets.map(bucket => bucket.count).slice(0, 3), [1, 1, 1],
+    'границы суток локальные: до полуночи — просрочено, после — сегодня, сразу после конца суток — 1–3 дня')
+
+  const empty = client.progressQueueSeries({
+    lessons: [{ id: 'a' }],
+    lesson: { id: 'a' },
+    propositions: [{ id: 'u1', status: 'unchecked', lessonIds: ['a'], review: null }],
+  }, { lessonId: 'a', now })
+  assert.equal(empty.empty, true)
+  assert.equal(empty.scheduledTotal, 0)
+  assert.equal(empty.counts.unchecked, 1)
+  assert.equal(empty.buckets.every(bucket => bucket.count === 0), true)
+})
+
+test('progress point captions, line segments and empty reasons stay honest', async () => {
+  const client = await loadClient()
+  const now = new Date(2026, 5, 10, 12, 0, 0)
+  const due = (month, day, hour) => new Date(2026, month, day, hour, 0, 0).toISOString()
+  const series = client.progressDaySeries([
+    { at: new Date(2026, 5, 8, 9, 0).toISOString(), solved: true },
+    { at: new Date(2026, 5, 8, 10, 0).toISOString(), solved: false },
+    { at: new Date(2026, 5, 10, 9, 0).toISOString(), solved: true },
+  ], { period: '7', now })
+  assert.equal(client.progressDayCaption(series, null), null)
+  assert.equal(client.progressDayCaption(series, 'missing').found, false)
+  assert.match(client.progressDayCaption(series, 'missing').text, /вне периода/)
+  const caption = client.progressDayCaption(series, '2026-06-08')
+  assert.equal(caption.found, true)
+  assert.equal(caption.attempts, 2)
+  assert.equal(caption.successes, 1)
+  assert.equal(caption.errors, 1)
+  assert.equal(caption.rate, 0.5)
+  assert.match(caption.text, /попыток: 2/)
+  assert.match(caption.text, /успешно: 1/)
+  assert.match(caption.text, /ошибок: 1/)
+  assert.match(caption.text, /50%/)
+
+  const segments = client.progressRateSegments(series.days)
+  assert.equal(segments.length, 2, 'пропуск 9 июня рвёт линию')
+  assert.deepEqual(segments.map(segment => segment.map(day => day.key)), [
+    ['2026-06-08'], ['2026-06-10'],
+  ])
+  const consecutive = client.progressRateSegments([
+    { key: '2026-06-08' }, { key: '2026-06-09' }, { key: '2026-06-10' },
+  ])
+  assert.equal(consecutive.length, 1)
+  assert.equal(consecutive[0].length, 3)
+  assert.deepEqual(client.progressRateSegments([]), [])
+
+  const queue = client.progressQueueSeries({
+    lessons: [{ id: 'a' }],
+    lesson: { id: 'a' },
+    propositions: [
+      { id: 'p1', text: 'Первая идея', status: 'review', lessonIds: ['a'], review: { due: due(5, 9, 9) } },
+      { id: 'p2', text: 'Вторая идея', status: 'review', lessonIds: ['a'], review: { due: due(5, 9, 10) } },
+      { id: 'p3', text: 'Третья идея', status: 'review', lessonIds: ['a'], review: { due: due(5, 9, 11) } },
+      { id: 'p4', text: 'Четвёртая идея', status: 'review', lessonIds: ['a'], review: { due: due(5, 9, 12) } },
+    ],
+  }, { lessonId: 'a', now })
+  assert.equal(client.progressQueueCaption(queue, null), null)
+  const queueCaption = client.progressQueueCaption(queue, 'overdue')
+  assert.equal(queueCaption.count, 4)
+  assert.match(queueCaption.text, /Просрочено · 4 идеи/)
+  assert.match(queueCaption.text, /«Первая идея» \(срок /, 'подпись содержит срок идеи')
+  assert.match(queueCaption.text, /и ещё…/, 'длинный список сворачивается')
+  assert.match(client.progressQueueCaption(queue, 'today').text, /идей нет/)
+
+  const statusesWithIdeas = { total: 2 }
+  assert.match(client.progressQueueEmptyText({ total: 0 }, { counts: { unchecked: 0 } }), /Идей в графе ещё нет/)
+  assert.match(client.progressQueueEmptyText(statusesWithIdeas, { counts: { unchecked: 2 } }), /Проверенных идей пока нет/)
+  assert.match(client.progressQueueEmptyText(statusesWithIdeas, { counts: { unchecked: 0, unscheduled: 2 } }),
+    /срок повторения не назначен/, 'проверенные идеи без срока не выдаются за непроверенные')
+
+  const unscheduledOnly = client.progressQueueSeries({
+    lessons: [{ id: 'a' }],
+    lesson: { id: 'a' },
+    propositions: [{ id: 'p1', status: 'review', lessonIds: ['a'], review: null }],
+  }, { lessonId: 'a', now })
+  assert.equal(unscheduledOnly.empty, true)
+  assert.equal(unscheduledOnly.counts.unscheduled, 1)
+  assert.equal(unscheduledOnly.scheduledTotal, 0)
+})
