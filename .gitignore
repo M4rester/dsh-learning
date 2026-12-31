@@ -1,3 +1,10 @@
 node_modules/
 *.tmp
 learning/
+*.tgz
+coverage/
+.scratch/
+.dsh/
+.agents/
+.DS_Store
+Thumbs.db

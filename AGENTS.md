@@ -1,13 +1,11 @@
-## Agent skills
+# Инструкции для агентов
 
-### Issue tracker
+Перед изменением кода прочитайте [CONTRIBUTING.md](CONTRIBUTING.md). Коротко:
 
-Issues live in this repo's GitHub Issues and are managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Use the five default triage labels unchanged. See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context layout: root `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.md`.
+- Запускайте `npm test` до и после изменений; не ослабляйте тесты.
+- Не добавляйте зависимости и шаг сборки без обсуждения.
+- Не запускайте миграцию и живые проверки на реальных папках `learning/`; используйте временные копии и изолированный `DSH_HOME`.
+- Не логируйте и не сохраняйте аудио диктовки, расшифровку в `learning/` или логи, ключи и содержимое пользовательских файлов вне предусмотренных форматов. Вставленная расшифровка может оставаться в черновике ответа (`localStorage`), как обычный ручной ввод.
+- Guard защищает только перечисленные файловые инструменты и не является sandbox ОС.
+- Интерфейс и сообщения плагина — на русском; английская локализация интерфейса планируется отдельно.
+- Публичные описания должны быть на русском (`README.md`) и английском (`README_EN.md`), без внутренних заметок, локальных путей и статусов подготовки релиза.
